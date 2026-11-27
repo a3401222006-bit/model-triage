@@ -1,37 +1,50 @@
 # codex-smart-router
 
-Cost-aware routing for the Codex CLI, with Gemini via Antigravity CLI (`agy`) as an adviser and reviewer of non-code work: Claude leads and verifies, Gemini advises, GPT/Codex executes. A cheap classifier describes the task (kind, difficulty, stakes, clear finish condition, complex decision and user-facing copy), fixed triage rules pick the least costly model and reasoning effort likely to finish it, and the interactive Codex CLI starts with that choice. The classifier is [Jev](https://docs.typesafe.ai) when `TYPESAFE_API_KEY` is set (one HTTP call, no Codex usage), otherwise GPT-6 Luna / low. It also ships as a Codex skill (`SKILL.md`) that recommends a model inside a chat.
+Cost-aware routing for the Codex CLI, with Gemini via Antigravity CLI (`agy`) as an adviser and reviewer of non-code work: Claude leads and verifies, Gemini advises, GPT/Codex executes. A cheap classifier describes the task (kind, difficulty, stakes, clear finish condition, complex decision and user-facing copy), fixed triage rules pick the least costly model and reasoning effort likely to finish it, and the interactive Codex CLI starts with that choice. The classifier is [Jev](https://docs.typesafe.ai) when `TYPESAFE_API_KEY` is set (one HTTP call, no Codex usage), otherwise GPT-6.1 Terra / low via Codex. It also ships as a Codex skill (`SKILL.md`) that recommends a model inside a chat.
 
 ## Routing table
 
-Source: Artificial Analysis Intelligence Index v4.3.2 snapshot (2026-09-30). Score = capability index; cost = cost per index task, normalised so GPT-5.6 Luna / low = 1.
+Source: Artificial Analysis Intelligence Index v5.0.2, fetched 2026-11-27; cost = USD per index task at API prices, not Plus quota.
 
-Only the cost-efficiency frontier is used: a model/effort pair is dropped when another pair scores at least as high for less. That removes every GPT-5.6 tier, every GPT-6 Sol tier and every GPT-6 Astra tier except max. For example, Astra / high scores 51 at cost 173, while GPT-6.1 Sol / xhigh scores 51 at cost 39.
+Score is the capability index. Halluc. is the AA-Omniscience hallucination rate (a fraction); Min is time per index task. ChatGPT Plus per-tier quota consumption is unpublished and unverified. The selected frontier has strictly increasing score and cost.
 
-| Route | Score | Cost |
-| --- | ---: | ---: |
-| gpt-6-luna / low | 21 | 0.45 |
-| gpt-6-luna / medium | 29 | 2 |
-| gpt-6-luna / high | 32 | 3 |
-| gpt-6-luna / xhigh | 34 | 4 |
-| gpt-6-luna / max | 37 | 7 |
-| gpt-6.1-sol / low | 42 | 13 |
-| gpt-6.1-sol / medium | 48 | 21 |
-| gpt-6.1-sol / high | 50 | 32 |
-| gpt-6.1-sol / xhigh | 51 | 39 |
-| gpt-6.1-sol / max | 52 | 72 |
-| gpt-6-astra / max | 53 | 326 |
+| Route | Score | USD/task | Halluc. | Min |
+| --- | ---: | ---: | ---: | ---: |
+| gpt-6-luna / low | 9.7 | 0.005 | 0.85 | 0.5 |
+| gpt-6.1-terra / low | 29.4 | 0.071 | 0.42 | 1.3 |
+| gpt-6.1-terra / medium | 38.1 | 0.169 | 0.40 | 3.0 |
+| gpt-6.1-terra / high | 42.5 | 0.259 | 0.37 | 4.6 |
+| gpt-6.2-sol / medium | 52.4 | 0.406 | 0.61 | 3.9 |
+| gpt-6.2-sol / high | 54.8 | 0.564 | 0.60 | 5.9 |
+| gpt-6.2-sol / xhigh | 55.6 | 0.648 | 0.56 | 7.0 |
+| gpt-6.2-sol / max | 57.3 | 1.014 | 0.55 | 11.2 |
+| gpt-6.2-astra / high | 60.3 | 2.074 | 0.58 | 6.8 |
+| gpt-6.2-astra / xhigh | 61.8 | 2.521 | 0.58 | 8.8 |
+
+Dropped: GPT-6.1 Sol and GPT-6 Astra families (all dominated by 6.2 Sol; for example 6.2 Sol / medium scores 52.4 at $0.41 versus 6.1 Sol / xhigh at 52.4 and $0.76; 6.2 Astra / xhigh scores 61.8 at $2.52 versus 6 Astra / max at 56.9 and $6.25); Luna medium-max (Terra / low at 29.4 and $0.071 beats or nearly matches them for +$0.03 with half the hallucination); Terra xhigh/max (6.2 Sol / medium scores higher at the same cost); 6.2 Sol / low (40.6 at $0.184, hallucination 0.66 and FrontierCode 0.31, below Terra / medium); 6.2 Astra low/medium (dominated by 6.2 Sol); 6.2 Astra / max (+0.4 over xhigh for +59% cost and 16.1 versus 8.8 minutes); GPT-6 Sol and all GPT-5.6 tiers. These pairs remain available as explicit overrides.
 
 ## Triage
 
-Routing works like an emergency department: the classifier only describes the task, and `triage()` in `scripts/router.mjs` decides.
+The classifier describes kind, difficulty (0 trivial to 4 very hard) and stakes (0 none to 3 critical emergency). Fixed rules select the starting route; each threshold below is exclusive:
 
-- **Kind picks the model family.** Mechanical and language work, whose output is easy to check, goes to Luna. Everything else (factual answers, code, reasoning, security) goes to 6.1 Sol. Luna hallucinates far more (AA-Omniscience 77% vs 54%) and trails on the AA Coding Agent Index (41 vs 60).
-- **Difficulty (0–4) sets the starting effort**, from low to xhigh.
-- **Stakes (0–3) set a floor** that difficulty never lowers:
-  - From 1.6 (accounts, keys, network or system configuration, money, personal data, work to be submitted or deployed): at least 6.1 Sol / high.
-  - From 2.5 (an active security incident, account compromise, data loss, a needed system down): 6.1 Sol / max, or GPT-6 Astra / max for security work. Astra leads 6.1 Sol by a wide margin on hard security evaluations (ExploitBench novel-vulnerability port 39.0% vs 21.5%), even though its general score is only 1 point higher.
-- **Unsure classifier:** if it is unsure of kind or difficulty, the default `gpt-6.1-sol / medium` is used, and the stakes floor still applies.
+| Kind | Starting route by difficulty d |
+| --- | --- |
+| mechanical, language | d<1: Luna / low; d<2: 6.1 Terra / low; d<2.5: 6.1 Terra / medium; d<3.5: 6.1 Terra / high; otherwise: 6.2 Sol / medium |
+| knowledge | d<1.5: 6.1 Terra / medium; d<2.5: 6.2 Sol / medium; d<3.5: 6.2 Sol / xhigh; otherwise: 6.2 Astra / high |
+| coding, reasoning | d<1.5: 6.1 Terra / high; d<2.5: 6.2 Sol / medium; d<3.5: 6.2 Sol / high; otherwise: 6.2 Astra / high |
+| security | d<1.5: 6.2 Sol / medium; d<2.5: 6.2 Sol / xhigh; d<3.5: 6.2 Astra / high; otherwise: 6.2 Astra / xhigh |
+
+Stakes only raise the route, using its rank in the frontier:
+
+- Stakes at least 1.6 (accounts, keys, network or system configuration, money, personal data, work to be submitted or deployed): floor of 6.2 Sol / high for non-security work, 6.2 Sol / xhigh for security.
+- Stakes at least 2.5 (active security incident, account compromise, data loss, a needed system down): floor of 6.2 Astra / high for non-security work, 6.2 Astra / xhigh for security. Emergencies never route to max tiers.
+- Knowledge work with stakes at least 1.6 adds: `high-stakes facts: verify against primary sources, do not rely on model memory`.
+
+If kind or difficulty confidence is below 0.5, use gpt-6.2-sol / medium; the stakes floor still applies. Malformed classifier output leaves stakes unknown and uses the fail-safe gpt-6.2-sol / high, normal mode, and no adviser.
+
+Astra's security lead was measured on the previous generation (6 Astra vs 6.1 Sol: ExploitBench novel-vulnerability port 39.0% vs 21.5%, ExploitGym 42.4% vs 35.1%); no 6.2 security data is available yet.
+
+The Codex classifier is gpt-6.1-terra / low; Luna is too weak to triage stakes. Use `--router jev` or `--router codex`; `--router luna` remains a backward-compatible alias for `codex`, and sources report `codex`. Jev is the default when `TYPESAFE_API_KEY` is set, otherwise Codex.
 
 ### Plan and goal modes (interactive Codex)
 
@@ -44,20 +57,20 @@ Codex has two interactive modes: `/plan` designs before acting, and `/goal` keep
 | goal | difficulty 2+, a checkable finish line (`clear_done` 0.7+) | e.g. "…until pytest passes", "…verified by tests/test_capture.py". |
 | plan-then-goal | as goal, but stakes 1.6+ | Review the plan before letting it run. |
 
-`clear_done` is a Jev noul (or a Luna boolean): does the task state a finish condition someone could verify objectively? Ask it with one task per request; batching several tasks into one state blurs the answers. Modes are recommendations; this helper does not switch modes for you.
+`clear_done` is a Jev noul (or a Codex boolean): does the task state a finish condition someone could verify objectively? Ask it with one task per request; batching several tasks into one state blurs the answers. Modes are recommendations; this helper does not switch modes for you.
 
 Example decisions with Jev:
 
 | Task | Route | Why |
 | --- | --- | --- |
 | Replace "colour" with "color" in the README | gpt-6-luna / low | mechanical, difficulty 0.4 |
-| Translate a CV into English | gpt-6-luna / medium | language, difficulty 1.4 |
-| How long can I stay in the UK after graduating? | gpt-6.1-sol / low | factual, so not Luna |
-| Derive the transient heat equation for a pulsed PCM cell | gpt-6.1-sol / xhigh | reasoning, difficulty 3.8 |
-| Check tomorrow's coursework code for bugs | gpt-6.1-sol / high | stakes 2.0 floor |
-| Unknown-location login alert, API keys in the repo | gpt-6-astra / max | security emergency, stakes 2.9 |
+| Translate a CV into English | gpt-6.1-terra / low | language, difficulty 1.4 |
+| How long can I stay in the UK after graduating? | gpt-6.2-sol / high | knowledge, difficulty 1.0, stakes 2.0 floor; verify primary sources |
+| Derive the transient heat equation for a pulsed PCM cell | gpt-6.2-astra / high | reasoning, difficulty 3.8 |
+| Check tomorrow's coursework code for bugs | gpt-6.2-sol / high | stakes 2.0 floor |
+| Unknown-location login alert, API keys in the repo | gpt-6.2-astra / xhigh | security emergency, stakes 2.9 |
 
-A failed Jev call falls back to Luna with a warning. A failed Luna call (auth, quota, network) stops without starting the task. A malformed classification falls back to `gpt-6.1-sol / medium`.
+A failed Jev call falls back to Codex with a warning. A failed Codex call (auth, quota, network) stops without starting the task. A malformed classification falls back to `gpt-6.2-sol / high` with source `fallback`.
 
 Scores are general benchmark results, not a guarantee for any specific task, and actual plan usage may not scale with the cost column. When new data is published, update `ROUTES` in `scripts/router.mjs` and the table in `SKILL.md` together; a test checks that they match.
 
@@ -71,7 +84,7 @@ The adviser roles are:
 - **copy:** advice on user-facing copy and interaction: clearer, shorter UI text, flows and messages that match what the user is trying to do. Trigger: `copy >= 0.7`.
 - **review:** a second opinion on a plan, design or approach: gaps, risks, missed cases and simpler alternatives. Trigger: stakes at least 1.6 and difficulty at least 2, when plan is not already selected. Supply the plan or design to review, never code or facts/numbers to check.
 
-`decision` and `copy` are probabilities from 0 to 1 (default 0; Jev noul or Luna boolean). Roles can combine, in plan, copy, review order. At stakes 2.5 or above there are no adviser roles: emergencies stay hands-on. Triage returns `adviser: 'gemini' | null`, `adviserRoles` and `geminiModel`. GPT model, effort and mode routing are unchanged.
+`decision` and `copy` are probabilities from 0 to 1 (default 0; Jev noul or Codex boolean). Roles can combine, in plan, copy, review order. At stakes 2.5 or above there are no adviser roles: emergencies stay hands-on. Triage returns `adviser: 'gemini' | null`, `adviserRoles` and `geminiModel`. GPT model, effort and mode routing are unchanged.
 
 For the plan role:
 
@@ -98,7 +111,7 @@ Difficulty below 1.5 selects neon-low; below 2.5 neon-medium; below 3.5 neon-hig
 
 `codex-smart --gemini --gemini-role plan "task"` prints an independent plan; use `--gemini-role review` with a plan/design or `--gemini-role copy` with user-facing text/flows. The role flag requires `--gemini` and accepts only plan, review or copy. Omitting the role preserves the generic consultation prompt.
 
-Without `--gemini-model`, the task is classified using the same selection as routing: Jev when `TYPESAFE_API_KEY` is set, otherwise Luna via Codex CLI (or force either with `--router`). Jev failure falls back to Luna; classifier failure or a missing Codex CLI uses neon-high with a warning. An explicit `--gemini-model gemini-4-neon-xhigh` skips classification. The tier, source and reasons print to stderr before agy; `--json` adds `tier: { model, source, reasons }` to the consultation JSON.
+Without `--gemini-model`, the task is classified using the same selection as routing: Jev when `TYPESAFE_API_KEY` is set, otherwise the Codex classifier (gpt-6.1-terra / low) via Codex CLI (or force either with `--router`). Jev failure falls back to Codex; classifier failure or a missing Codex CLI uses neon-high with a warning. An explicit `--gemini-model gemini-4-neon-xhigh` skips classification. The tier, source and reasons print to stderr before agy; `--json` adds `tier: { model, source, reasons }` to the consultation JSON.
 
 This consults agy without launching the Codex task. `--gemini` cannot be combined with `--route`, `--model`, `--effort`, `--doctor` or `--models`; `--gemini-model` requires `--gemini`.
 
@@ -125,7 +138,7 @@ Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?ta
 ## Requirements
 
 - Node.js 18 or newer, and `zsh` for the `bin/codex-smart` launcher
-- Codex CLI on `PATH`, or `CODEX_BIN` set to its executable path
+- Codex CLI on `PATH`, or `CODEX_BIN` set to its executable path. GPT-6.2 needs Codex CLI 0.167 or newer; older CLIs get `model_not_in_accessible_catalog`. Update with `npm install -g @openai/codex@latest`.
 - An authenticated Codex CLI session (`codex login`)
 - For Gemini consultation only: Antigravity CLI (`agy`) installed and signed in once in a terminal by the user; set `AGY_BIN` if needed. Gemini 4 Neon requires Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. `--gemini` does not require Codex.
 
@@ -150,8 +163,8 @@ To use it as a Codex skill, copy or link the repository to `~/.agents/skills/cod
 codex-smart "Review this pull request and identify likely regressions"
 codex-smart --route "Rename one variable in a TypeScript file"   # show the choice only
 codex-smart --route --json "Explain this stack trace"           # includes features and reasons
-codex-smart --route --router luna "Fix the login button"     # force the Codex classifier
-codex-smart --model gpt-6.1-sol --effort max "Hard task"       # explicit, no routing call
+codex-smart --route --router codex "Fix the login button"     # force the Codex classifier
+codex-smart --model gpt-6.2-sol --effort high "Hard task"       # explicit, no routing call
 codex-smart --gemini --gemini-role plan "Choose an architecture under these constraints" # independent advice
 codex-smart --gemini --gemini-role review --json "Review this design: ..."             # structured consultation
 codex-smart --gemini --gemini-model gemini-4-hydrogen-high "task" # choose Gemini model
@@ -168,7 +181,7 @@ This launches the **Codex CLI**. It cannot change the model or reasoning-effort 
 ## Safety and cost notes
 
 - Only the task text is used for routing. The routing call runs read-only and ephemeral, and is told not to inspect files or use tools.
-- With Jev, routing uses no Codex quota; Jev bills per input token (about 600 tokens per route). Without it, routing uses the cheapest Codex row (GPT-6 Luna / low). Skip routing with `--model`.
+- With Jev, routing uses no Codex quota; Jev bills per input token (about 600 tokens per route). Without it, routing uses GPT-6.1 Terra / low as the Codex classifier. Skip routing with `--model`.
 - `TYPESAFE_API_KEY` is read from the environment and sent only in the `Authorization` header.
 - Model availability, quotas and model names are controlled by your Codex plan and may change.
 

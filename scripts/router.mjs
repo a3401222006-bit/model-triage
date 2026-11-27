@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 // Every model/effort pair that may be requested explicitly with --model/--effort.
 export const MODELS = {
+  'gpt-6.2-astra': ['low', 'medium', 'high', 'xhigh', 'max'],
+  'gpt-6.2-sol': ['low', 'medium', 'high', 'xhigh', 'max'],
+  'gpt-6.1-terra': ['low', 'medium', 'high', 'xhigh', 'max'],
   'gpt-6.1-sol': ['low', 'medium', 'high', 'xhigh', 'max'],
   'gpt-6-luna': ['low', 'medium', 'high', 'xhigh', 'max'],
   'gpt-6-sol': ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -16,31 +19,38 @@ export const MODELS = {
   'gpt-5.6-sol': ['low', 'medium', 'high', 'xhigh', 'max'],
 };
 
-// Cost-efficiency frontier from the Artificial Analysis Intelligence Index v4.3.2 snapshot
-// (2026-09-30). score = capability index; cost = cost per index task, GPT-5.6 Luna/low = 1.
-// A pair is dropped when another pair scores at least as high for less. That removes all
-// GPT-5.6 and GPT-6 Sol tiers and every GPT-6 Astra tier except max. Ordered by cost.
+// Artificial Analysis Intelligence Index v5.0.2, fetched 2026-11-27.
+// score = capability index; cost = USD per index task at API prices, not ChatGPT Plus quota.
+// Per-tier quota consumption is unpublished and unverified. halluc = AA-Omniscience
+// hallucination rate; minutes = time per index task. Frontier ordered by cost and score.
+// Dropped: GPT-6.1 Sol and GPT-6 Astra families, dominated by 6.2 Sol (e.g. 6.2 Sol
+// medium 52.4/$0.41 vs 6.1 Sol xhigh 52.4/$0.76; 6.2 Astra xhigh 61.8/$2.52 vs
+// 6 Astra max 56.9/$6.25); Luna medium-max (Terra low 29.4/$0.071 beats or nearly
+// matches at +$0.03 with half the hallucination); Terra xhigh/max (6.2 Sol medium
+// scores higher at the same cost); 6.2 Sol low (40.6/$0.184, hallucination 0.66,
+// FrontierCode 0.31 below Terra medium); 6.2 Astra low/medium (dominated by 6.2 Sol);
+// 6.2 Astra max (+0.4 over xhigh for +59% cost, 16.1 vs 8.8 minutes); 6 Sol and all 5.6.
 export const ROUTES = [
-  { model: 'gpt-6-luna', effort: 'low', score: 21, cost: 0.45 },
-  { model: 'gpt-6-luna', effort: 'medium', score: 29, cost: 2 },
-  { model: 'gpt-6-luna', effort: 'high', score: 32, cost: 3 },
-  { model: 'gpt-6-luna', effort: 'xhigh', score: 34, cost: 4 },
-  { model: 'gpt-6-luna', effort: 'max', score: 37, cost: 7 },
-  { model: 'gpt-6.1-sol', effort: 'low', score: 42, cost: 13 },
-  { model: 'gpt-6.1-sol', effort: 'medium', score: 48, cost: 21 },
-  { model: 'gpt-6.1-sol', effort: 'high', score: 50, cost: 32 },
-  { model: 'gpt-6.1-sol', effort: 'xhigh', score: 51, cost: 39 },
-  { model: 'gpt-6.1-sol', effort: 'max', score: 52, cost: 72 },
-  { model: 'gpt-6-astra', effort: 'max', score: 53, cost: 326 },
+  { model: 'gpt-6-luna', effort: 'low', score: 9.7, cost: 0.005, halluc: 0.85, minutes: 0.5 },
+  { model: 'gpt-6.1-terra', effort: 'low', score: 29.4, cost: 0.071, halluc: 0.42, minutes: 1.3 },
+  { model: 'gpt-6.1-terra', effort: 'medium', score: 38.1, cost: 0.169, halluc: 0.40, minutes: 3.0 },
+  { model: 'gpt-6.1-terra', effort: 'high', score: 42.5, cost: 0.259, halluc: 0.37, minutes: 4.6 },
+  { model: 'gpt-6.2-sol', effort: 'medium', score: 52.4, cost: 0.406, halluc: 0.61, minutes: 3.9 },
+  { model: 'gpt-6.2-sol', effort: 'high', score: 54.8, cost: 0.564, halluc: 0.60, minutes: 5.9 },
+  { model: 'gpt-6.2-sol', effort: 'xhigh', score: 55.6, cost: 0.648, halluc: 0.56, minutes: 7.0 },
+  { model: 'gpt-6.2-sol', effort: 'max', score: 57.3, cost: 1.014, halluc: 0.55, minutes: 11.2 },
+  { model: 'gpt-6.2-astra', effort: 'high', score: 60.3, cost: 2.074, halluc: 0.58, minutes: 6.8 },
+  { model: 'gpt-6.2-astra', effort: 'xhigh', score: 61.8, cost: 2.521, halluc: 0.58, minutes: 8.8 },
 ];
-export const LUNA_ROUTER = { model: 'gpt-6-luna', effort: 'low' };
-export const FALLBACK = { model: 'gpt-6.1-sol', effort: 'medium' };
+// Luna is too weak to classify stakes reliably.
+export const CODEX_CLASSIFIER = { model: 'gpt-6.1-terra', effort: 'low' };
+export const FALLBACK = { model: 'gpt-6.2-sol', effort: 'medium' };
+export const MALFORMED_FALLBACK = { model: 'gpt-6.2-sol', effort: 'high' };
 export const onFrontier = r => ROUTES.some(a => a.model === r.model && a.effort === r.effort);
 const rank = r => ROUTES.findIndex(a => a.model === r.model && a.effort === r.effort);
 
-// Triage features. The classifier (Jev or Luna) only describes the task; triage() owns the policy.
-// Luna is limited to work whose output is easy to check: it hallucinates far more than 6.1 Sol
-// (AA-Omniscience 77% vs 54%) and trails it by ~19 points on the Coding Agent Index.
+// Triage features. The classifier (Jev or Codex) only describes the task; triage() owns the policy.
+// Luna is limited to trivial work whose output is easy to check (85% hallucination rate).
 export const KINDS = {
   mechanical: 'Find-and-replace, formatting, renaming, extraction with checkable output',
   language: 'Translation, rewriting or summarising given text',
@@ -62,7 +72,6 @@ export const STAKES = [
   'High: touches accounts, passwords, keys, network or system configuration, money, personal data, or work that will be submitted or deployed; mistakes are costly or hard to undo',
   'Critical emergency: an active security incident or account compromise, data being lost now, or a needed system that is down',
 ];
-const LUNA_KINDS = ['mechanical', 'language'];
 export const STAKES_HIGH = 1.6; // observed: routine tasks ~1.4, network/coursework/keys ~1.7–2.0
 export const STAKES_CRITICAL = 2.5;
 export const DECISION = 0.7;
@@ -99,8 +108,8 @@ export const GEMINI_ROLES = {
 };
 
 // Like emergency triage: difficulty picks the starting route, stakes set a floor it may not go below.
-// GPT-6 Astra is reserved for critical security work, where it leads 6.1 Sol by a wide margin
-// (novel-vulnerability ExploitBench port 39.0% vs 21.5%, ExploitGym 42.4% vs 35.1%).
+// Astra's security lead was measured on the previous generation (6 Astra vs 6.1 Sol);
+// there is no 6.2 security evaluation data yet. Emergencies avoid slow max tiers.
 export function triage({ kind, difficulty, stakes, clearDone = 0, decision = 0, copy = 0, kindConfidence = 1, difficultyConfidence = 1 }) {
   if (!Object.hasOwn(KINDS, kind) || !Number.isFinite(difficulty) || !Number.isFinite(stakes)) {
     throw new Error('Invalid triage features');
@@ -110,21 +119,31 @@ export function triage({ kind, difficulty, stakes, clearDone = 0, decision = 0, 
   if (kindConfidence < 0.5 || difficultyConfidence < 0.5) {
     route = { ...FALLBACK };
     reasons.push('classifier unsure; default route');
-  } else if (LUNA_KINDS.includes(kind) && difficulty < 2.5) {
-    route = { model: 'gpt-6-luna', effort: difficulty < 1 ? 'low' : difficulty < 2 ? 'medium' : 'high' };
-    reasons.push(`${kind} work, difficulty ${difficulty.toFixed(1)}`);
   } else {
-    route = { model: 'gpt-6.1-sol',
-      effort: difficulty < 1.5 ? 'low' : difficulty < 2.5 ? 'medium' : difficulty < 3.5 ? 'high' : 'xhigh' };
+    let index;
+    if (kind === 'mechanical' || kind === 'language') {
+      index = difficulty < 1 ? 0 : difficulty < 2 ? 1 : difficulty < 2.5 ? 2 : difficulty < 3.5 ? 3 : 4;
+    } else if (kind === 'knowledge') {
+      index = difficulty < 1.5 ? 2 : difficulty < 2.5 ? 4 : difficulty < 3.5 ? 6 : 8;
+    } else if (kind === 'security') {
+      index = difficulty < 1.5 ? 4 : difficulty < 2.5 ? 6 : difficulty < 3.5 ? 8 : 9;
+    } else {
+      index = difficulty < 1.5 ? 3 : difficulty < 2.5 ? 4 : difficulty < 3.5 ? 5 : 8;
+    }
+    const { model, effort } = ROUTES[index];
+    route = { model, effort };
     reasons.push(`${kind} work, difficulty ${difficulty.toFixed(1)}`);
   }
   let floor = null;
   if (stakes >= STAKES_CRITICAL) {
-    floor = kind === 'security' ? { model: 'gpt-6-astra', effort: 'max' } : { model: 'gpt-6.1-sol', effort: 'max' };
-  } else if (stakes >= STAKES_HIGH) floor = { model: 'gpt-6.1-sol', effort: 'high' };
+    floor = { model: 'gpt-6.2-astra', effort: kind === 'security' ? 'xhigh' : 'high' };
+  } else if (stakes >= STAKES_HIGH) floor = { model: 'gpt-6.2-sol', effort: kind === 'security' ? 'xhigh' : 'high' };
   if (floor && rank(floor) > rank(route)) {
     route = floor;
     reasons.push(`stakes ${stakes.toFixed(1)} → floor ${floor.model}/${floor.effort}`);
+  }
+  if (kind === 'knowledge' && stakes >= STAKES_HIGH) {
+    reasons.push('high-stakes facts: verify against primary sources, do not rely on model memory');
   }
   const adviserRoles = [];
   if (stakes < STAKES_CRITICAL) {
@@ -162,7 +181,7 @@ const HELP = `Usage: codex-smart [options] <task>
   --gemini-role ROLE       plan|review|copy (requires --gemini)
   --stdin                 Read task from stdin instead of arguments
   --model MODEL           Explicit model; skip the routing call
-  --router jev|luna       Classifier (default: jev when TYPESAFE_API_KEY is set, else luna)
+  --router jev|codex       Classifier (default: jev when TYPESAFE_API_KEY is set, else codex; luna aliases codex)
   --effort LEVEL          Override reasoning effort (requires --model)
   --timeout SECONDS       Routing timeout (default 90)
   --doctor                Show local CLI discovery and version; no API call
@@ -184,7 +203,8 @@ export function parseArgs(args) {
     } else if (a.startsWith('-')) throw new Error(`Unknown option: ${a}`);
     else { words.push(...args.slice(i)); break; }
   }
-  if (o.router && !['jev', 'luna'].includes(o.router)) throw new Error('Router must be jev or luna');
+  if (o.router && !['jev', 'codex', 'luna'].includes(o.router)) throw new Error('Router must be jev or codex (luna is an alias)');
+  if (o.router === 'luna') o.router = 'codex';
   if (o.gemini) {
     for (const flag of ['route', 'model', 'effort', 'doctor', 'models']) {
       if (o[flag]) throw new Error(`--gemini is incompatible with --${flag}`);
@@ -359,7 +379,7 @@ export async function classifyWithJev(task, { key, timeout, fetchFn = fetch }) {
     clearDone: a.clear_done?.noul ?? 0, decision: a.decision?.noul ?? 0, copy: a.copy?.noul ?? 0 };
 }
 
-export function classifyWithLuna(task, cli, timeout, run = spawnSync) {
+export function classifyWithCodex(task, cli, timeout, run = spawnSync) {
   const dir = mkdtempSync(join(tmpdir(), 'codex-smart-'));
   try {
     const output = join(dir, 'route.json');
@@ -373,7 +393,7 @@ export function classifyWithLuna(task, cli, timeout, run = spawnSync) {
       copy: { type: 'boolean' },
     } }));
     const r = run(cli[0], [...cli.slice(1), 'exec', '--ephemeral', '--skip-git-repo-check',
-      '-s', 'read-only', '-C', dir, '-m', LUNA_ROUTER.model, '-c', `model_reasoning_effort="${LUNA_ROUTER.effort}"`,
+      '-s', 'read-only', '-C', dir, '-m', CODEX_CLASSIFIER.model, '-c', `model_reasoning_effort="${CODEX_CLASSIFIER.effort}"`,
       '--output-schema', schema, '-o', output, '-'], {
       input: routingPrompt(task), encoding: 'utf8', timeout: timeout * 1000,
       maxBuffer: 4 * 1024 * 1024, windowsHide: true,
@@ -388,16 +408,16 @@ export function classifyWithLuna(task, cli, timeout, run = spawnSync) {
 }
 
 async function classifyTask(o, cli, { env, fetchFn, run }) {
-  const router = o.router || (env.TYPESAFE_API_KEY ? 'jev' : 'luna');
+  const router = o.router === 'luna' ? 'codex' : o.router || (env.TYPESAFE_API_KEY ? 'jev' : 'codex');
   if (router === 'jev' && !env.TYPESAFE_API_KEY) throw new Error('--router jev needs TYPESAFE_API_KEY');
   let features = null, source = router, warning;
   if (router === 'jev') {
     try { features = await classifyWithJev(o.task, { key: env.TYPESAFE_API_KEY, timeout: o.timeout, fetchFn }); }
-    catch (e) { warning = `${e.message}; classified with Luna instead.`; source = 'luna'; }
+    catch (e) { warning = `${e.message}; classified with Codex instead.`; source = 'codex'; }
   }
-  if (source === 'luna') {
-    if (!cli) throw new Error(`${warning ? warning + ' ' : ''}Codex CLI not found for Luna routing; no task was started.`);
-    features = classifyWithLuna(o.task, cli, o.timeout, run);
+  if (source === 'codex') {
+    if (!cli) throw new Error(`${warning ? warning + ' ' : ''}Codex CLI not found for Codex routing; no task was started.`);
+    features = classifyWithCodex(o.task, cli, o.timeout, run);
   }
   return { features, source, warning };
 }
@@ -429,16 +449,24 @@ export async function selectRoute(o, cli, { env = process.env, fetchFn = fetch, 
     const { reasons, ...route } = triage(features || {});
     return { ...route, source, features, reasons, ...(warning && { warning }) };
   } catch {
-    return { ...FALLBACK, mode: 'normal', adviser: null, adviserRoles: [], geminiModel: null, source: 'fallback', warning: 'Invalid classifier response; using the default route.' };
+    return { ...MALFORMED_FALLBACK, mode: 'normal', adviser: null, adviserRoles: [], geminiModel: null, source: 'fallback', warning: 'Invalid classifier response; stakes unknown; using the fail-safe route.' };
   }
 }
 
 export function formatTable() {
-  const rows = ROUTES.map(r => `${(r.model + '/' + r.effort).padEnd(20)} ${String(r.score).padStart(5)} ${String(r.cost).padStart(6)}`);
-  return [`${'route'.padEnd(20)} ${'score'.padStart(5)} ${'cost'.padStart(6)}`, ...rows, '',
-    'difficulty (0-4) picks the start: mechanical/language work below 2.5 -> Luna, everything else -> 6.1 Sol;',
-    `stakes (0-3) set a floor: >= ${STAKES_HIGH} -> 6.1 Sol high; >= ${STAKES_CRITICAL} -> 6.1 Sol max, or Astra max for security.`,
-    `classifier: Jev when TYPESAFE_API_KEY is set, else ${LUNA_ROUTER.model}/${LUNA_ROUTER.effort}; fallback: ${FALLBACK.model}/${FALLBACK.effort}`,
+  const rows = ROUTES.map(r => `${(r.model + '/' + r.effort).padEnd(21)} ${r.score.toFixed(1).padStart(5)} ${r.cost.toFixed(3).padStart(8)} ${r.halluc.toFixed(2).padStart(6)} ${r.minutes.toFixed(1).padStart(4)}`);
+  return [`${'route'.padEnd(21)} ${'score'.padStart(5)} ${'usd/task'.padStart(8)} ${'halluc'.padStart(6)} ${'min'.padStart(4)}`, ...rows, '',
+    'Artificial Analysis Intelligence Index v5.0.2, fetched 2026-11-27; cost = USD per index task at API prices, not Plus quota.',
+    'ChatGPT Plus per-tier quota consumption is unpublished and unverified; halluc = AA-Omniscience hallucination rate.',
+    'difficulty (0-4) picks the start by kind:',
+    'mechanical/language: <1 Luna low; <2 Terra low; <2.5 Terra medium; <3.5 Terra high; else 6.2 Sol medium;',
+    'knowledge: <1.5 Terra medium; <2.5 6.2 Sol medium; <3.5 6.2 Sol xhigh; else 6.2 Astra high;',
+    'coding/reasoning: <1.5 Terra high; <2.5 6.2 Sol medium; <3.5 6.2 Sol high; else 6.2 Astra high;',
+    'security: <1.5 6.2 Sol medium; <2.5 6.2 Sol xhigh; <3.5 6.2 Astra high; else 6.2 Astra xhigh.',
+    `stakes (0-3) only raise: >= ${STAKES_HIGH} -> 6.2 Sol high (security: xhigh); >= ${STAKES_CRITICAL} -> 6.2 Astra high (security: xhigh); never max in emergencies.`,
+    'high-stakes knowledge: verify against primary sources, do not rely on model memory.',
+    `classifier: Jev when TYPESAFE_API_KEY is set, else codex (${CODEX_CLASSIFIER.model}/${CODEX_CLASSIFIER.effort}); --router luna aliases codex.`,
+    `confidence <0.5: ${FALLBACK.model}/${FALLBACK.effort}, stakes floor still applies; malformed: ${MALFORMED_FALLBACK.model}/${MALFORMED_FALLBACK.effort}.`,
     '', `${'Gemini model'.padEnd(22)} ${'score'.padStart(5)} ${'cost'.padStart(6)}`,
     ...GEMINI_ROUTES.map(r => `${r.model.padEnd(22)} ${String(r.score).padStart(5)} ${String(r.cost).padStart(6)}`),
     'Gemini roles: plan (decision >= 0.7, difficulty >= 2), copy (copy >= 0.7), review (stakes >= 1.6, difficulty >= 2); never code review; none in an emergency',
@@ -468,7 +496,7 @@ export async function main(args = process.argv.slice(2)) {
       return 0;
     }
     // Explicit recommendations work offline, even without an installed CLI.
-    const cli = o.route && (o.model || (o.router !== 'luna' && process.env.TYPESAFE_API_KEY)) ? safeDiscover() : discover();
+    const cli = o.route && (o.model || (o.router !== 'codex' && process.env.TYPESAFE_API_KEY)) ? safeDiscover() : discover();
     if (o.doctor) {
       const r = spawnSync(cli[0], [...cli.slice(1), '--version'], { encoding: 'utf8', timeout: 10000 });
       console.log(JSON.stringify({ platform: process.platform, node: process.version, cli,
@@ -477,7 +505,7 @@ export async function main(args = process.argv.slice(2)) {
       return r.status === 0 ? 0 : 1;
     }
     if (!o.route && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error('Interactive launch needs a terminal. Use --route from an agent or automation.');
-    // Jev routing needs no Codex CLI; Luna routing and launching do.
+    // Jev routing needs no Codex CLI; Codex classification and launching do.
     const route = await selectRoute(o, cli);
     if (o.json) console.log(JSON.stringify(route));
     else {

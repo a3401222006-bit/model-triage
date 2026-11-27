@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { COPY, GEMINI_ROUTES, GEMINI_ROLES, geminiTier, geminiRolePreamble, selectGeminiTier, DECISION, GEMINI_DEFAULT_MODEL, CONSULTATION_PREFIX, geminiArgs, askGemini, discoverAgy, ROUTES, FALLBACK, LUNA_ROUTER, parseArgs, selectRoute, routingPrompt, triage, chooseMode, jevQuestions, KINDS } from '../scripts/router.mjs';
+import { COPY, GEMINI_ROUTES, GEMINI_ROLES, geminiTier, geminiRolePreamble, selectGeminiTier, DECISION, GEMINI_DEFAULT_MODEL, CONSULTATION_PREFIX, geminiArgs, askGemini, discoverAgy, MODELS, ROUTES, FALLBACK, MALFORMED_FALLBACK, CODEX_CLASSIFIER, parseArgs, selectRoute, routingPrompt, triage, chooseMode, jevQuestions, KINDS } from '../scripts/router.mjs';
 
 // Fake Codex run: writes `reply` to the -o file the router passes.
 const fakeRun = (reply, status = 0) => (_cmd, args) => {
@@ -74,7 +74,7 @@ test('Gemini tier selection shares classifiers, supports explicit overrides and 
   assert.match(missing.warning, /Codex CLI not found/);
   const luna = await selectGeminiTier({ ...o, router: 'luna' }, ['codex'], { env: { TYPESAFE_API_KEY: 'k' },
     fetchFn: () => assert.fail('forced Luna must not fetch'), run: fakeRun('{"difficulty":2,"stakes":1}') });
-  assert.equal(luna.source, 'luna');
+  assert.equal(luna.source, 'codex');
   assert.equal(luna.model, 'gemini-4-neon-medium');
   for (const run of [fakeRun('nonsense'), fakeRun('', 1)]) {
     assert.equal((await selectGeminiTier(o, ['codex'], { env: {}, run })).source, 'fallback');
@@ -85,79 +85,140 @@ test('Gemini tier selection shares classifiers, supports explicit overrides and 
 });
 
 test('routing table is a strict cost-efficiency frontier', () => {
+  for (const r of ROUTES) assert.ok(MODELS[r.model]?.includes(r.effort), `${r.model}/${r.effort} must exist in MODELS`);
   for (let i = 1; i < ROUTES.length; i++) {
     assert.ok(ROUTES[i].cost > ROUTES[i - 1].cost, 'ROUTES must be ordered by cost');
     assert.ok(ROUTES[i].score > ROUTES[i - 1].score, `${ROUTES[i].model}/${ROUTES[i].effort} is dominated`);
   }
 });
 
-test('difficulty picks the start; Luna only for checkable work', () => {
+test('kind and difficulty pick the start; Luna only for trivial checkable work', () => {
   assert.deepEqual(T('mechanical', 0.4, 0.3), { model: 'gpt-6-luna', effort: 'low' });
-  assert.deepEqual(T('language', 1.4, 0.5), { model: 'gpt-6-luna', effort: 'medium' });
-  assert.deepEqual(T('language', 3, 0.5), { model: 'gpt-6.1-sol', effort: 'high' });
-  assert.deepEqual(T('knowledge', 0.5, 0.5), { model: 'gpt-6.1-sol', effort: 'low' }); // Luna hallucinates
-  assert.deepEqual(T('coding', 2, 1), { model: 'gpt-6.1-sol', effort: 'medium' });
-  assert.deepEqual(T('reasoning', 3.8, 0.8), { model: 'gpt-6.1-sol', effort: 'xhigh' });
+  assert.deepEqual(T('language', 1.4, 0.5), { model: 'gpt-6.1-terra', effort: 'low' });
+  assert.deepEqual(T('language', 2.2, 0.5), { model: 'gpt-6.1-terra', effort: 'medium' });
+  assert.deepEqual(T('mechanical', 3, 0.5), { model: 'gpt-6.1-terra', effort: 'high' });
+  assert.deepEqual(T('knowledge', 0.5, 0.5), { model: 'gpt-6.1-terra', effort: 'medium' });
+  assert.deepEqual(T('knowledge', 3, 0.5), { model: 'gpt-6.2-sol', effort: 'xhigh' });
+  assert.deepEqual(T('coding', 1, 1), { model: 'gpt-6.1-terra', effort: 'high' });
+  assert.deepEqual(T('coding', 2, 1), { model: 'gpt-6.2-sol', effort: 'medium' });
+  assert.deepEqual(T('reasoning', 3.8, 0.8), { model: 'gpt-6.2-astra', effort: 'high' });
+  assert.deepEqual(T('security', 1, 1), { model: 'gpt-6.2-sol', effort: 'medium' });
+  assert.deepEqual(T('security', 3, 1), { model: 'gpt-6.2-astra', effort: 'high' });
+});
+
+test('difficulty thresholds select the next tier at the boundary', () => {
+  const cases = [
+    ['mechanical', 1, 'gpt-6.1-terra', 'low'], ['language', 2, 'gpt-6.1-terra', 'medium'],
+    ['language', 2.5, 'gpt-6.1-terra', 'high'], ['mechanical', 3.5, 'gpt-6.2-sol', 'medium'],
+    ['knowledge', 1.5, 'gpt-6.2-sol', 'medium'], ['knowledge', 2.5, 'gpt-6.2-sol', 'xhigh'],
+    ['knowledge', 3.5, 'gpt-6.2-astra', 'high'], ['coding', 1.5, 'gpt-6.2-sol', 'medium'],
+    ['reasoning', 2.5, 'gpt-6.2-sol', 'high'], ['coding', 3.5, 'gpt-6.2-astra', 'high'],
+    ['security', 1.5, 'gpt-6.2-sol', 'xhigh'], ['security', 2.5, 'gpt-6.2-astra', 'high'],
+    ['security', 3.5, 'gpt-6.2-astra', 'xhigh'],
+  ];
+  for (const [kind, difficulty, model, effort] of cases) assert.deepEqual(T(kind, difficulty, 0.5), { model, effort });
 });
 
 test('stakes set a floor, like emergency triage', () => {
-  assert.deepEqual(T('mechanical', 0.2, 2), { model: 'gpt-6.1-sol', effort: 'high' });     // e.g. ~/.ssh cleanup
-  assert.deepEqual(T('coding', 3.8, 2), { model: 'gpt-6.1-sol', effort: 'xhigh' });       // floor never lowers
-  assert.deepEqual(T('coding', 1, 2.9), { model: 'gpt-6.1-sol', effort: 'max' });
-  assert.deepEqual(T('security', 1, 2.9), { model: 'gpt-6-astra', effort: 'max' });       // account compromise
+  assert.deepEqual(T('mechanical', 0.2, 2), { model: 'gpt-6.2-sol', effort: 'high' });
+  assert.deepEqual(T('security', 0.2, 2), { model: 'gpt-6.2-sol', effort: 'xhigh' });
+  assert.deepEqual(T('coding', 3.8, 2), { model: 'gpt-6.2-astra', effort: 'high' }); // floor never lowers
+  assert.deepEqual(T('coding', 1, 2.9), { model: 'gpt-6.2-astra', effort: 'high' });
+  assert.deepEqual(T('security', 1, 2.9), { model: 'gpt-6.2-astra', effort: 'xhigh' });
+  assert.deepEqual(T('mechanical', 0.2, 1.6), { model: 'gpt-6.2-sol', effort: 'high' });
+  assert.deepEqual(T('security', 0.2, 2.5), { model: 'gpt-6.2-astra', effort: 'xhigh' });
   assert.match(triage({ kind: 'security', difficulty: 1, stakes: 2.9 }).reasons.join(), /stakes 2\.9/);
+  for (const kind of Object.keys(KINDS)) for (const difficulty of [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4]) {
+    for (const stakes of [2.5, 2.9, 3]) assert.notEqual(T(kind, difficulty, stakes).effort, 'max');
+  }
+});
+
+test('high-stakes knowledge includes a primary-source grounding hint', () => {
+  const hint = 'high-stakes facts: verify against primary sources, do not rely on model memory';
+  assert.ok(triage({ kind: 'knowledge', difficulty: 1, stakes: 2 }).reasons.includes(hint));
+  assert.ok(!triage({ kind: 'knowledge', difficulty: 1, stakes: 1 }).reasons.includes(hint));
 });
 
 test('an unsure classifier gets the default, but the stakes floor still applies', () => {
-  assert.deepEqual(T('mechanical', 0.2, 0.2, { kindConfidence: 0.3 }), FALLBACK);
-  assert.deepEqual(T('security', 1, 2.9, { kindConfidence: 0.3 }), { model: 'gpt-6-astra', effort: 'max' });
+  assert.deepEqual(FALLBACK, { model: 'gpt-6.2-sol', effort: 'medium' });
+  for (const extra of [{ kindConfidence: 0.3 }, { difficultyConfidence: 0.3 }]) {
+    assert.deepEqual(T('mechanical', 0.2, 0.2, extra), FALLBACK);
+    assert.deepEqual(T('security', 1, 2.9, extra), { model: 'gpt-6.2-astra', effort: 'xhigh' });
+  }
 });
 
 test('Jev routing: one HTTP call, no Codex quota', async () => {
   const r = await selectRoute(parseArgs(['task']), null,
     { env: { TYPESAFE_API_KEY: 'k' }, fetchFn: fakeJev({ kind: 'security', difficulty: 2, stakes: 2.9 }), run: noLuna });
   assert.equal(r.source, 'jev');
-  assert.deepEqual([r.model, r.effort], ['gpt-6-astra', 'max']);
+  assert.deepEqual([r.model, r.effort], ['gpt-6.2-astra', 'xhigh']);
 });
 
-test('Jev failure visibly falls back to Luna', async () => {
+test('Jev failure visibly falls back to Codex', async () => {
   const r = await selectRoute(parseArgs(['task']), ['codex'],
     { env: { TYPESAFE_API_KEY: 'k' }, fetchFn: fakeJev({}, 401), run: fakeRun('{"kind":"coding","difficulty":2,"stakes":1}') });
-  assert.equal(r.source, 'luna');
+  assert.equal(r.source, 'codex');
   assert.match(r.warning, /HTTP 401/);
-  assert.deepEqual([r.model, r.effort], ['gpt-6.1-sol', 'medium']);
+  assert.deepEqual([r.model, r.effort], ['gpt-6.2-sol', 'medium']);
 });
 
-test('without a key, Luna classifies at the cheapest pair', async () => {
+test('without a key, Codex classifies with Terra low', async () => {
   let args;
   const run = (c, a) => { args = a; return fakeRun('{"kind":"mechanical","difficulty":0,"stakes":0}')(c, a); };
   const r = await selectRoute(parseArgs(['task']), ['codex'], { env: {}, run });
-  assert.equal(r.source, 'luna');
-  assert.equal(args[args.indexOf('-m') + 1], LUNA_ROUTER.model);
+  assert.equal(r.source, 'codex');
+  assert.deepEqual(CODEX_CLASSIFIER, { model: 'gpt-6.1-terra', effort: 'low' });
+  assert.equal(args[args.indexOf('-m') + 1], CODEX_CLASSIFIER.model);
+  assert.ok(args.includes(`model_reasoning_effort="${CODEX_CLASSIFIER.effort}"`));
   assert.deepEqual([r.model, r.effort], ['gpt-6-luna', 'low']);
 });
 
+test('--router codex and legacy luna force Codex and report source codex', async () => {
+  for (const router of ['codex', 'luna']) {
+    const o = parseArgs(['--router', router, 'task']);
+    const r = await selectRoute(o, ['codex'], { env: { TYPESAFE_API_KEY: 'k' },
+      fetchFn: () => assert.fail('forced Codex must not fetch'), run: (cmd, args) => {
+        assert.equal(args[args.indexOf('-m') + 1], CODEX_CLASSIFIER.model);
+        return fakeRun('{"kind":"coding","difficulty":2,"stakes":1}')(cmd, args);
+      } });
+    assert.equal(r.source, 'codex');
+    assert.deepEqual([r.model, r.effort], ['gpt-6.2-sol', 'medium']);
+  }
+});
+
 test('malformed classifier output falls back; routing failure throws', async () => {
-  const bad = await selectRoute(parseArgs(['task']), ['codex'], { env: {}, run: fakeRun('nonsense') });
-  assert.equal(bad.source, 'fallback');
-  assert.deepEqual(bad.adviserRoles, []);
-  assert.equal(bad.geminiModel, null);
+  assert.deepEqual(MALFORMED_FALLBACK, { model: 'gpt-6.2-sol', effort: 'high' });
+  for (const reply of ['nonsense', 'null', '{}', '{"kind":"coding","difficulty":2}',
+    '{"kind":"unknown","difficulty":2,"stakes":1}']) {
+    const bad = await selectRoute(parseArgs(['task']), ['codex'], { env: {}, run: fakeRun(reply) });
+    assert.deepEqual([bad.model, bad.effort], ['gpt-6.2-sol', 'high']);
+    assert.equal(bad.source, 'fallback');
+    assert.equal(bad.mode, 'normal');
+    assert.equal(bad.adviser, null);
+    assert.deepEqual(bad.adviserRoles, []);
+    assert.equal(bad.geminiModel, null);
+  }
   await assert.rejects(selectRoute(parseArgs(['task']), ['codex'], { env: {}, run: fakeRun('', 1) }), /Routing failed/);
 });
 
 test('explicit choice is respected, with a warning when off the frontier', async () => {
-  const on = await selectRoute(parseArgs(['--model', 'gpt-6.1-sol', '--effort', 'max', 'x']), null);
+  const on = await selectRoute(parseArgs(['--model', 'gpt-6.2-sol', '--effort', 'high', 'x']), null);
   assert.equal(on.source, 'explicit');
   assert.equal(on.warning, undefined);
   const off = await selectRoute(parseArgs(['--model', 'gpt-6-astra', '--effort', 'high', 'x']), null);
   assert.match(off.warning, /off the cost-efficiency frontier/);
+  for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']) {
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+      assert.equal(parseArgs(['--model', model, '--effort', effort, 'x']).model, model);
+    }
+  }
 });
 
-test('Luna prompt and Jev questions share the same features', () => {
+test('Codex prompt and Jev questions share the same features', () => {
   const p = routingPrompt('task');
   for (const k of Object.keys(KINDS)) assert.match(p, new RegExp(`- ${k}:`));
   assert.deepEqual(Object.keys(jevQuestions()), ['kind', 'difficulty', 'stakes', 'clear_done', 'decision', 'copy']);
-  assert.throws(() => parseArgs(['--router', 'gpt', 'x']), /jev or luna/);
+  assert.throws(() => parseArgs(['--router', 'gpt', 'x']), /jev or codex/);
 });
 
 test('SKILL.md table matches ROUTES', () => {
