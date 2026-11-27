@@ -1,6 +1,6 @@
 # codex-smart-router
 
-Cost-aware routing for the Codex CLI, with Gemini via Antigravity CLI (`agy`) as an independent adviser for complex decisions: Claude leads and verifies, Gemini advises, GPT/Codex executes. A cheap classifier describes the task (kind, difficulty, stakes, clear finish condition and complex decision), fixed triage rules pick the least costly model and reasoning effort likely to finish it, and the interactive Codex CLI starts with that choice. The classifier is [Jev](https://docs.typesafe.ai) when `TYPESAFE_API_KEY` is set (one HTTP call, no Codex usage), otherwise GPT-6 Luna / low. It also ships as a Codex skill (`SKILL.md`) that recommends a model inside a chat.
+Cost-aware routing for the Codex CLI, with Gemini via Antigravity CLI (`agy`) as an adviser and reviewer of non-code work: Claude leads and verifies, Gemini advises, GPT/Codex executes. A cheap classifier describes the task (kind, difficulty, stakes, clear finish condition, complex decision and user-facing copy), fixed triage rules pick the least costly model and reasoning effort likely to finish it, and the interactive Codex CLI starts with that choice. The classifier is [Jev](https://docs.typesafe.ai) when `TYPESAFE_API_KEY` is set (one HTTP call, no Codex usage), otherwise GPT-6 Luna / low. It also ships as a Codex skill (`SKILL.md`) that recommends a model inside a chat.
 
 ## Routing table
 
@@ -63,9 +63,17 @@ Scores are general benchmark results, not a guarantee for any specific task, and
 
 ## Gemini as adviser
 
-Claude leads: it thinks, decides and verifies. Gemini is the adviser (军师): independent plans and second opinions. It writes no code, edits no files and is not the formal reviewer; independent review stays with GPT. GPT/Codex executes according to the existing routing table.
+Claude leads: it thinks, decides and verifies. Gemini advises on plans and reviews non-code work; GPT/Codex executes according to the existing routing table. Gemini never reviews code and does not check facts or numbers; code review is done by Claude and GPT/Codex. It writes no code and edits no files.
 
-The classifier's `decision` feature is a probability from 0 to 1 (default 0; Jev noul or Luna boolean). Triage returns `adviser: gemini` when `decision >= 0.7`, difficulty is at least 2 and stakes are below 2.5. This covers approach selection, architecture, cross-module design or planning with no single right answer. An emergency stays hands-on. Model, effort and mode routing are unchanged.
+The adviser roles are:
+
+- **plan:** an independent plan for a complex decision: approach selection, architecture, cross-module design or planning. Trigger: `decision >= 0.7` and difficulty at least 2.
+- **copy:** advice on user-facing copy and interaction: clearer, shorter UI text, flows and messages that match what the user is trying to do. Trigger: `copy >= 0.7`.
+- **review:** a second opinion on a plan, design or approach: gaps, risks, missed cases and simpler alternatives. Trigger: stakes at least 1.6 and difficulty at least 2, when plan is not already selected. Supply the plan or design to review, never code or facts/numbers to check.
+
+`decision` and `copy` are probabilities from 0 to 1 (default 0; Jev noul or Luna boolean). Roles can combine, in plan, copy, review order. At stakes 2.5 or above there are no adviser roles: emergencies stay hands-on. Triage returns `adviser: 'gemini' | null`, `adviserRoles` and `geminiModel`. GPT model, effort and mode routing are unchanged.
+
+For the plan role:
 
 1. The lead writes its own plan before reading Gemini's: reading another plan first biases you.
 2. Give Gemini only the problem, background, constraints and acceptance criteria, never the lead's plan.
@@ -73,15 +81,34 @@ The classifier's `decision` feature is a probability from 0 to 1 (default 0; Jev
 4. Merge the findings into the final plan; GPT/Codex still executes per the routing table.
 5. Report what Gemini contributed, or say plainly that it added nothing. Gemini output is only a lead to be verified.
 
-`codex-smart --gemini "task"` prints the independent plan without routing or launching Codex. Use `codex-smart --gemini --json "task"` for JSON, or `codex-smart --gemini --gemini-model gemini-4-neon-xhigh "task"` to choose a model. `--gemini` cannot be combined with `--route`, `--model`, `--effort`, `--doctor` or `--models`; `--gemini-model` requires `--gemini`.
+### Gemini tiers
+
+Source: Artificial Analysis Intelligence Index v5.0.2, fetched 2026-11-27. Cost is USD per index task at API prices, not subscription quota. This is Google's own cost-efficiency frontier, separate from the GPT routing table.
+
+| Gemini model | Score | Cost (USD/task) |
+| --- | ---: | ---: |
+| gemini-4-neon-low | 44.1 | 0.88 |
+| gemini-4-neon-medium | 54.9 | 1.91 |
+| gemini-4-neon-high | 59.8 | 3.74 |
+| gemini-4-neon-xhigh | 61.5 | 6.45 |
+
+Dropped: every Carbon and Argon tier (for example Carbon high scores 60.1 at $7.76 versus Neon high 59.8 at $3.74); Hydrogen xhigh (54.1 at $3.16, weaker and more expensive than Neon medium); Hydrogen high (51.0 at $1.87, only 2% cheaper than Neon medium but 3.9 points lower); Hydrogen low/medium (27/41, too weak for adviser work). Gemini 3.8 Flash has no index score and is explicit-only.
+
+Difficulty below 1.5 selects neon-low; below 2.5 neon-medium; below 3.5 neon-high; otherwise neon-xhigh. Stakes at least 1.6 set a floor of neon-high and never lower xhigh. Stakes at least 2.5 stop automatic adviser calls with an emergency error. Non-finite or unavailable features use the default neon-high tier.
+
+`codex-smart --gemini --gemini-role plan "task"` prints an independent plan; use `--gemini-role review` with a plan/design or `--gemini-role copy` with user-facing text/flows. The role flag requires `--gemini` and accepts only plan, review or copy. Omitting the role preserves the generic consultation prompt.
+
+Without `--gemini-model`, the task is classified using the same selection as routing: Jev when `TYPESAFE_API_KEY` is set, otherwise Luna via Codex CLI (or force either with `--router`). Jev failure falls back to Luna; classifier failure or a missing Codex CLI uses neon-high with a warning. An explicit `--gemini-model gemini-4-neon-xhigh` skips classification. The tier, source and reasons print to stderr before agy; `--json` adds `tier: { model, source, reasons }` to the consultation JSON.
+
+This consults agy without launching the Codex task. `--gemini` cannot be combined with `--route`, `--model`, `--effort`, `--doctor` or `--models`; `--gemini-model` requires `--gemini`.
 
 The exact agy invocation (with `<consultation prefix>` expanded to the text below and two trailing newlines) is:
 
 ```sh
-agy -p "<consultation prefix><task>" --output-format json --mode plan --model gemini-4-neon-high --print-timeout 10m
+agy -p "<consultation prefix><role preamble><task>" --output-format json --mode plan --model gemini-4-neon-high --print-timeout 10m
 ```
 
-The consultation prefix is exactly this text followed by `\n\n` (two newline characters):
+The selected role preamble follows the prefix and precedes the task; without a role it is empty. The consultation prefix is exactly this text followed by `\n\n` (two newline characters):
 
 ```text
 This is a read-only consultation, not an implementation task. Do NOT create an implementation plan or any artifact, do not modify any files, and do not ask for approval. Answer directly and completely in your reply.
@@ -89,11 +116,11 @@ This is a read-only consultation, not an implementation task. Do NOT create an i
 
 `--mode plan` is mandatory: omitting or misspelling it falls back to auto mode, which edits files. Never add `--disable-slash-commands`: agy 1.5.18 silently disables plan mode with that flag. Without the consultation prefix, agy writes an implementation plan and waits for approval. The prefix asks for a complete direct reply with no artifacts or approval step.
 
-The adapter parses JSON after any stdout preamble. It requires exit 0, `status: "SUCCESS"` and a nonempty `response`. It uses `response`, `status`, `conversation_id`, `usage` and `denied_actions`; wrapper JSON exposes these as `response`, `status`, `conversationId`, `usage` and `deniedActions`, plus `model`. Denied actions are also listed in text output. Authentication errors tell the user to sign in; timeouts and unsuccessful or malformed output fail without launching Codex. Input including the prefix is limited to 28,000 characters; the subprocess timeout is 12 minutes.
+The adapter parses JSON after any stdout preamble. It requires exit 0, `status: "SUCCESS"` and a nonempty `response`. It uses `response`, `status`, `conversation_id`, `usage` and `denied_actions`; wrapper JSON exposes these as `response`, `status`, `conversationId`, `usage` and `deniedActions`, plus `model` and `tier`. Denied actions are also listed in text output. Authentication errors tell the user to sign in; timeouts and unsuccessful or malformed output fail without launching Codex. Input including the prefix and role preamble is limited to 28,000 characters; the subprocess timeout is 12 minutes.
 
 The child environment is copied and scrubbed: every variable whose name matches `/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i` is removed unless it starts with `GEMINI_` or `GOOGLE_`. Thus `TYPESAFE_API_KEY` and OpenAI keys never reach agy; `PATH` and Google/Gemini credentials remain. agy runs in the current directory with no shell and empty stdin.
 
-Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) and have the user run `agy` once in a terminal to sign in. Gemini 4 Neon needs Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. Example slugs: `gemini-4-neon-high` (default), `gemini-4-neon-xhigh`, `gemini-4-carbon-high`, `gemini-4-hydrogen-high`, `gemini-3.8-flash-low`. `AGY_BIN` overrides executable discovery. Otherwise Windows checks `%LOCALAPPDATA%/agy/bin/agy.exe` then `PATH`; other platforms check `PATH` then `~/.local/bin/agy`.
+Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) and have the user run `agy` once in a terminal to sign in. Gemini 4 Neon needs Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. Example slugs: `gemini-4-neon-high` (fallback default), `gemini-4-neon-xhigh`, `gemini-4-carbon-high`, `gemini-4-hydrogen-high`, `gemini-3.8-flash-low`. `AGY_BIN` overrides executable discovery. Otherwise Windows checks `%LOCALAPPDATA%/agy/bin/agy.exe` then `PATH`; other platforms check `PATH` then `~/.local/bin/agy`.
 
 ## Requirements
 
@@ -125,8 +152,8 @@ codex-smart --route "Rename one variable in a TypeScript file"   # show the choi
 codex-smart --route --json "Explain this stack trace"           # includes features and reasons
 codex-smart --route --router luna "Fix the login button"     # force the Codex classifier
 codex-smart --model gpt-6.1-sol --effort max "Hard task"       # explicit, no routing call
-codex-smart --gemini "Choose an architecture under these constraints" # independent advice
-codex-smart --gemini --json "Compare the approaches"             # structured consultation
+codex-smart --gemini --gemini-role plan "Choose an architecture under these constraints" # independent advice
+codex-smart --gemini --gemini-role review --json "Review this design: ..."             # structured consultation
 codex-smart --gemini --gemini-model gemini-4-hydrogen-high "task" # choose Gemini model
 codex-smart --models                                            # print the routing table
 codex-smart --doctor                                            # CLI discovery, no API call

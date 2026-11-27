@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { DECISION, GEMINI_DEFAULT_MODEL, CONSULTATION_PREFIX, geminiArgs, askGemini, discoverAgy, ROUTES, FALLBACK, LUNA_ROUTER, parseArgs, selectRoute, routingPrompt, triage, chooseMode, jevQuestions, KINDS } from '../scripts/router.mjs';
+import { COPY, GEMINI_ROUTES, GEMINI_ROLES, geminiTier, geminiRolePreamble, selectGeminiTier, DECISION, GEMINI_DEFAULT_MODEL, CONSULTATION_PREFIX, geminiArgs, askGemini, discoverAgy, ROUTES, FALLBACK, LUNA_ROUTER, parseArgs, selectRoute, routingPrompt, triage, chooseMode, jevQuestions, KINDS } from '../scripts/router.mjs';
 
 // Fake Codex run: writes `reply` to the -o file the router passes.
 const fakeRun = (reply, status = 0) => (_cmd, args) => {
@@ -11,14 +11,78 @@ const fakeRun = (reply, status = 0) => (_cmd, args) => {
   return { status };
 };
 // Fake Jev response with the given features.
-const fakeJev = ({ kind, difficulty, stakes, done = 0, decision = 0, kc = 0.9, dc = 0.9 }, status = 200) => async (url, init) => {
+const fakeJev = ({ kind, difficulty, stakes, done = 0, decision = 0, copy = 0, kc = 0.9, dc = 0.9 }, status = 200) => async (url, init) => {
   assert.equal(url, 'https://api.typesafe.ai/v1/systemone');
   assert.match(init.headers.Authorization, /^Bearer /);
   return { ok: status === 200, status, json: async () => ({ answers: {
-    kind: { choice: kind, confidence: kc }, difficulty: { score: difficulty, confidence: dc }, stakes: { score: stakes }, clear_done: { noul: done }, decision: { noul: decision } } }) };
+    kind: { choice: kind, confidence: kc }, difficulty: { score: difficulty, confidence: dc }, stakes: { score: stakes }, clear_done: { noul: done }, decision: { noul: decision }, copy: { noul: copy } } }) };
 };
 const noLuna = () => { throw new Error('Luna must not be called'); };
-const T = (kind, difficulty, stakes, extra = {}) => { const { reasons, mode, adviser, ...r } = triage({ kind, difficulty, stakes, ...extra }); return r; };
+const T = (kind, difficulty, stakes, extra = {}) => { const { model, effort } = triage({ kind, difficulty, stakes, ...extra }); return { model, effort }; };
+
+test('Gemini frontier and difficulty tiers with a high-stakes floor', () => {
+  for (let i = 1; i < GEMINI_ROUTES.length; i++) {
+    assert.ok(GEMINI_ROUTES[i].score > GEMINI_ROUTES[i - 1].score);
+    assert.ok(GEMINI_ROUTES[i].cost > GEMINI_ROUTES[i - 1].cost);
+  }
+  for (const [difficulty, stakes, tier] of [[0.5, 0.3, 'low'], [2, 1, 'medium'], [3, 1, 'high'],
+    [3.8, 1, 'xhigh'], [0.5, 2, 'high'], [3.8, 2, 'xhigh']]) {
+    assert.equal(geminiTier({ difficulty, stakes }).model, `gemini-4-neon-${tier}`);
+  }
+  assert.deepEqual(geminiTier({ difficulty: 0.5, stakes: 2 }).reasons,
+    ['difficulty 0.5 → gemini-4-neon-low', 'stakes 2.0 → floor gemini-4-neon-high']);
+  for (const difficulty of [0, 1, 2, 3, 4]) assert.equal(geminiTier({ difficulty, stakes: 2.9 }), null);
+  for (const features of [{}, { difficulty: NaN, stakes: 1 }, { difficulty: 2, stakes: Infinity }]) {
+    assert.deepEqual(geminiTier(features), { model: GEMINI_DEFAULT_MODEL, reasons: ['no triage features; default tier'] });
+  }
+});
+
+test('Gemini roles cover plans, non-code review and copy, except emergencies', () => {
+  assert.equal(COPY, 0.7);
+  const cases = [
+    [{ decision: 0.9, difficulty: 3, stakes: 1 }, ['plan'], 'high'],
+    [{ copy: 0.9, difficulty: 1, stakes: 0.5 }, ['copy'], 'low'],
+    [{ difficulty: 2.5, stakes: 2 }, ['review'], 'high'],
+    [{ decision: 0.9, difficulty: 3, stakes: 2 }, ['plan'], 'high'],
+    [{ decision: 0.9, copy: 0.9, difficulty: 3, stakes: 1 }, ['plan', 'copy'], 'high'],
+    [{ decision: 0.9, copy: 0.9, difficulty: 3, stakes: 2.9 }, [], null],
+    [{ difficulty: 1, stakes: 1 }, [], null],
+  ];
+  for (const [features, roles, tier] of cases) {
+    const r = triage({ kind: 'coding', ...features });
+    assert.deepEqual(r.adviserRoles, roles);
+    assert.equal(r.adviser, roles.length ? 'gemini' : null);
+    assert.equal(r.geminiModel, tier ? `gemini-4-neon-${tier}` : null);
+  }
+});
+
+test('Gemini tier selection shares classifiers, supports explicit overrides and tolerates failure', async () => {
+  const o = parseArgs(['--gemini', 'task']);
+  const jev = await selectGeminiTier(o, null, { env: { TYPESAFE_API_KEY: 'k' },
+    fetchFn: fakeJev({ kind: 'reasoning', difficulty: 3.8, stakes: 1 }), run: noLuna });
+  assert.equal(jev.model, 'gemini-4-neon-xhigh');
+  assert.equal(jev.source, 'jev');
+  const explicit = await selectGeminiTier({ ...o, 'gemini-model': 'gemini-3.8-flash-low' }, null,
+    { fetchFn: () => assert.fail('explicit must not fetch'), run: noLuna });
+  assert.equal(explicit.source, 'explicit');
+  assert.equal(explicit.model, 'gemini-3.8-flash-low');
+  const fallback = await selectGeminiTier(o, null, { env: { TYPESAFE_API_KEY: 'k' }, fetchFn: fakeJev({}, 401), run: noLuna });
+  assert.equal(fallback.model, GEMINI_DEFAULT_MODEL);
+  assert.equal(fallback.source, 'fallback');
+  assert.match(fallback.warning, /HTTP 401.*Codex CLI not found.*default Gemini tier/);
+  const missing = await selectGeminiTier(o, null, { env: {}, run: noLuna });
+  assert.match(missing.warning, /Codex CLI not found/);
+  const luna = await selectGeminiTier({ ...o, router: 'luna' }, ['codex'], { env: { TYPESAFE_API_KEY: 'k' },
+    fetchFn: () => assert.fail('forced Luna must not fetch'), run: fakeRun('{"difficulty":2,"stakes":1}') });
+  assert.equal(luna.source, 'luna');
+  assert.equal(luna.model, 'gemini-4-neon-medium');
+  for (const run of [fakeRun('nonsense'), fakeRun('', 1)]) {
+    assert.equal((await selectGeminiTier(o, ['codex'], { env: {}, run })).source, 'fallback');
+  }
+  await assert.rejects(selectGeminiTier(o, null, { env: { TYPESAFE_API_KEY: 'k' },
+    fetchFn: fakeJev({ kind: 'security', difficulty: 3, stakes: 2.9 }), run: noLuna }),
+  /Emergency \(stakes >= 2.5\): no adviser call; handle it hands-on\./);
+});
 
 test('routing table is a strict cost-efficiency frontier', () => {
   for (let i = 1; i < ROUTES.length; i++) {
@@ -76,6 +140,8 @@ test('without a key, Luna classifies at the cheapest pair', async () => {
 test('malformed classifier output falls back; routing failure throws', async () => {
   const bad = await selectRoute(parseArgs(['task']), ['codex'], { env: {}, run: fakeRun('nonsense') });
   assert.equal(bad.source, 'fallback');
+  assert.deepEqual(bad.adviserRoles, []);
+  assert.equal(bad.geminiModel, null);
   await assert.rejects(selectRoute(parseArgs(['task']), ['codex'], { env: {}, run: fakeRun('', 1) }), /Routing failed/);
 });
 
@@ -90,7 +156,7 @@ test('explicit choice is respected, with a warning when off the frontier', async
 test('Luna prompt and Jev questions share the same features', () => {
   const p = routingPrompt('task');
   for (const k of Object.keys(KINDS)) assert.match(p, new RegExp(`- ${k}:`));
-  assert.deepEqual(Object.keys(jevQuestions()), ['kind', 'difficulty', 'stakes', 'clear_done', 'decision']);
+  assert.deepEqual(Object.keys(jevQuestions()), ['kind', 'difficulty', 'stakes', 'clear_done', 'decision', 'copy']);
   assert.throws(() => parseArgs(['--router', 'gpt', 'x']), /jev or luna/);
 });
 
@@ -114,14 +180,14 @@ test('Jev clear_done reaches the mode', async () => {
 });
 
 
-test('decision never changes GPT model, effort or mode across the routing grid', () => {
+test('decision and copy never change GPT model, effort or mode across the routing grid', () => {
   for (const kind of Object.keys(KINDS)) for (const difficulty of [0.4, 1.4, 2.2, 3, 3.8]) {
     for (const stakes of [0.3, 1.7, 2.9]) for (const clearDone of [0, 0.9]) {
-      const pick = decision => {
-        const { model, effort, mode } = triage({ kind, difficulty, stakes, clearDone, decision });
+      const pick = (decision, copy) => {
+        const { model, effort, mode } = triage({ kind, difficulty, stakes, clearDone, decision, copy });
         return { model, effort, mode };
       };
-      assert.deepEqual(pick(0.95), pick(0));
+      for (const decision of [0, 0.95]) for (const copy of [0, 0.95]) assert.deepEqual(pick(decision, copy), pick(0, 0));
     }
   }
 });
@@ -130,7 +196,7 @@ test('Gemini advises on complex decisions except small tasks and emergencies', (
   const advise = extra => triage({ kind: 'security', decision: 0.9, difficulty: 3, stakes: 1, ...extra });
   assert.equal(DECISION, 0.7);
   assert.equal(advise({}).adviser, 'gemini');
-  assert.match(advise({}).reasons.join(), /complex decision → Gemini independent plan/);
+  assert.match(advise({}).reasons.join(), /Gemini adviser \(plan\) → gemini-4-neon-high/);
   assert.equal(advise({ decision: DECISION, difficulty: 2 }).adviser, 'gemini');
   for (const extra of [{ difficulty: 1 }, { stakes: 2.9 }, { stakes: 2.5 }, { decision: 0.3 }, { decision: undefined }]) {
     assert.equal(advise(extra).adviser, null);
@@ -139,16 +205,22 @@ test('Gemini advises on complex decisions except small tasks and emergencies', (
 
 test('Jev noul and Luna boolean decision reach the adviser recommendation', async () => {
   const jev = await selectRoute(parseArgs(['task']), null, { env: { TYPESAFE_API_KEY: 'k' },
-    fetchFn: fakeJev({ kind: 'coding', difficulty: 3, stakes: 1, decision: 0.9 }), run: noLuna });
+    fetchFn: fakeJev({ kind: 'coding', difficulty: 3, stakes: 1, decision: 0.9, copy: 0.9 }), run: noLuna });
   assert.equal(jev.adviser, 'gemini');
+  assert.equal(jev.features.copy, 0.9);
+  assert.deepEqual(jev.adviserRoles, ['plan', 'copy']);
   const luna = await selectRoute(parseArgs(['task']), ['codex'], { env: {}, run: (cmd, args) => {
     const schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
     assert.ok(schema.required.includes('decision'));
     assert.deepEqual(schema.properties.decision, { type: 'boolean' });
-    return fakeRun(JSON.stringify({ kind: 'coding', difficulty: 3, stakes: 1, decision: true }))(cmd, args);
+    assert.ok(schema.required.includes('copy'));
+    assert.deepEqual(schema.properties.copy, { type: 'boolean' });
+    return fakeRun(JSON.stringify({ kind: 'coding', difficulty: 3, stakes: 1, decision: true, copy: true }))(cmd, args);
   } });
   assert.equal(luna.adviser, 'gemini');
   assert.equal(luna.features.decision, 1);
+  assert.equal(luna.features.copy, 1);
+  assert.deepEqual(luna.adviserRoles, ['plan', 'copy']);
 });
 
 test('Gemini args enforce read-only consultation and plan mode', () => {
@@ -157,6 +229,8 @@ test('Gemini args enforce read-only consultation and plan mode', () => {
   const args = geminiArgs('task', GEMINI_DEFAULT_MODEL);
   assert.deepEqual(args, ['-p', CONSULTATION_PREFIX + 'task', '--output-format', 'json', '--mode', 'plan', '--model', GEMINI_DEFAULT_MODEL, '--print-timeout', '10m']);
   assert.ok(!args.includes('--disable-slash-commands'));
+  assert.equal(geminiArgs('task', GEMINI_DEFAULT_MODEL, 'review')[1], CONSULTATION_PREFIX + geminiRolePreamble('review') + 'task');
+  assert.equal(geminiRolePreamble(undefined), '');
 });
 
 test('askGemini parses prefixed JSON and scrubs credentials without mutating the environment', () => {
@@ -178,6 +252,10 @@ test('askGemini parses prefixed JSON and scrubs credentials without mutating the
   assert.equal(defaults.conversationId, null);
   assert.deepEqual(defaults.usage, {});
   assert.deepEqual(defaults.deniedActions, []);
+  askGemini('design', { agy: 'agy', role: 'review', run: (_cmd, args) => {
+    assert.deepEqual(args, geminiArgs('design', GEMINI_DEFAULT_MODEL, 'review'));
+    return { status: 0, stdout: '{"status":"SUCCESS","response":"advice"}' };
+  } });
 });
 
 test('askGemini rejects failures, invalid models and oversized tasks', () => {
@@ -195,6 +273,7 @@ test('askGemini rejects failures, invalid models and oversized tasks', () => {
   const noRun = () => assert.fail('must validate before spawning');
   assert.throws(() => askGemini('task', { model: 'gpt-6-luna', run: noRun }), /Unsupported Gemini model/);
   assert.throws(() => askGemini('x'.repeat(28001 - CONSULTATION_PREFIX.length), { run: noRun }), /28000/);
+  assert.throws(() => askGemini('x'.repeat(28000 - CONSULTATION_PREFIX.length), { role: 'review', run: noRun }), /28000/);
 });
 
 test('discoverAgy honors override, Windows install, PATH, and Unix fallback', () => {
@@ -214,6 +293,9 @@ test('Gemini CLI flags enforce exclusivity and permit JSON consultation', () => 
     assert.throws(() => parseArgs(['--gemini', ...args, 'task']), /--gemini is incompatible with/);
   }
   assert.throws(() => parseArgs(['--gemini-model', 'gemini-4-neon-high', 'task']), /--gemini-model requires --gemini/);
+  assert.throws(() => parseArgs(['--gemini-role', 'plan', 'x']), /--gemini-role requires --gemini/);
+  assert.throws(() => parseArgs(['--gemini', '--gemini-role', 'bogus', 'x']), /Gemini role must be/);
+  for (const role of Object.keys(GEMINI_ROLES)) assert.equal(parseArgs(['--gemini', '--gemini-role', role, 'x'])['gemini-role'], role);
   assert.throws(() => parseArgs(['--json', 'task']), /--json requires --route or --gemini/);
   const o = parseArgs(['--gemini', '--json', '--gemini-model', 'gemini-4-neon-xhigh', 'task']);
   assert.equal(o.gemini, true);
