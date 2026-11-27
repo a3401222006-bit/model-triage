@@ -1,4 +1,5 @@
 # model-triage
+English | [简体中文](README.zh-CN.md)
 
 (Formerly `codex-smart-router`; the old `codex-smart` command still works as an alias.)
 
