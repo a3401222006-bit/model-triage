@@ -1,9 +1,9 @@
 ---
-name: codex-smart-router
+name: model-triage
 description: Recommend the cheapest Codex model and reasoning effort likely to succeed, triaged by task kind, difficulty and stakes — GPT-6 Luna for checkable light work, GPT-6.1 Terra and GPT-6.2 Sol/Astra for harder work, a higher floor for accounts, keys, network and emergencies — or route a new Codex CLI session; Claude leads, Gemini advises on plans and reviews non-code work, GPT executes.
 ---
 
-# Codex Smart Router
+# Model Triage
 
 Recommend the least costly model likely to succeed. Respect explicit model/effort choices and the host's available models.
 
@@ -103,7 +103,7 @@ Dropped: every Carbon and Argon tier (for example Carbon high scores 60.1 at $7.
 
 Difficulty below 1.5 selects neon-low; below 2.5 neon-medium; below 3.5 neon-high; otherwise neon-xhigh. Stakes at least 1.6 set a floor of neon-high and never lower xhigh. Stakes at least 2.5 stop automatic adviser calls with an emergency error. Non-finite or unavailable features use the default neon-high tier.
 
-`codex-smart --gemini --gemini-role plan "task"` prints an independent plan; use `--gemini-role review` with a plan/design or `--gemini-role copy` with user-facing text/flows. The role flag requires `--gemini` and accepts only plan, review or copy. Omitting the role preserves the generic consultation prompt.
+`model-triage --gemini --gemini-role plan "task"` prints an independent plan; use `--gemini-role review` with a plan/design or `--gemini-role copy` with user-facing text/flows. The role flag requires `--gemini` and accepts only plan, review or copy. Omitting the role preserves the generic consultation prompt.
 
 Without `--gemini-model`, the task is classified using the same selection as routing: Jev when `TYPESAFE_API_KEY` is set, otherwise the Codex classifier (gpt-6.1-terra / low) via Codex CLI (or force either with `--router`). Jev failure falls back to Codex; classifier failure or a missing Codex CLI uses neon-high with a warning. An explicit `--gemini-model gemini-4-neon-xhigh` skips classification. The tier, source and reasons print to stderr before agy; `--json` adds `tier: { model, source, reasons }` to the consultation JSON.
 
@@ -135,4 +135,4 @@ Do not promise a switch will consume fewer tokens: actual usage and cost depend 
 
 In desktop chats, this skill cannot switch the active model. Point to the model picker or `/model` and `/reasoning`; never claim a switch happened. If the current model is unknown, make the recommendation conditional. Do not create chats or agents merely to route.
 
-For a live CLI recommendation, run `node <skill-dir>/scripts/router.mjs --route --json "task"` only when requested. With `TYPESAFE_API_KEY` set it classifies the task with one Jev call (no Codex usage); otherwise, or if Jev fails, it uses a separate Codex call at gpt-6.1-terra / low (--router codex; legacy --router luna is an alias). For a new interactive CLI task, use `codex-smart`. Run `--models` to print the table. On auth, quota or access failure, report it and stop rather than silently downgrade. A malformed classification visibly falls back to gpt-6.2-sol / high with source fallback.
+For a live CLI recommendation, run `node <skill-dir>/scripts/router.mjs --route --json "task"` only when requested. With `TYPESAFE_API_KEY` set it classifies the task with one Jev call (no Codex usage); otherwise, or if Jev fails, it uses a separate Codex call at gpt-6.1-terra / low (--router codex; legacy --router luna is an alias). For a new interactive CLI task, use `model-triage`. Run `--models` to print the table. On auth, quota or access failure, report it and stop rather than silently downgrade. A malformed classification visibly falls back to gpt-6.2-sol / high with source fallback.

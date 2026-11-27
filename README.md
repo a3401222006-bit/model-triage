@@ -1,4 +1,6 @@
-# codex-smart-router
+# model-triage
+
+(Formerly `codex-smart-router`; the old `codex-smart` command still works as an alias.)
 
 Cost-aware routing for the Codex CLI, with Gemini via Antigravity CLI (`agy`) as an adviser and reviewer of non-code work: Claude leads and verifies, Gemini advises, GPT/Codex executes. A cheap classifier describes the task (kind, difficulty, stakes, clear finish condition, complex decision and user-facing copy), fixed triage rules pick the least costly model and reasoning effort likely to finish it, and the interactive Codex CLI starts with that choice. The classifier is [Jev](https://docs.typesafe.ai) when `TYPESAFE_API_KEY` is set (one HTTP call, no Codex usage), otherwise GPT-6.1 Terra / low via Codex. It also ships as a Codex skill (`SKILL.md`) that recommends a model inside a chat.
 
@@ -109,7 +111,7 @@ Dropped: every Carbon and Argon tier (for example Carbon high scores 60.1 at $7.
 
 Difficulty below 1.5 selects neon-low; below 2.5 neon-medium; below 3.5 neon-high; otherwise neon-xhigh. Stakes at least 1.6 set a floor of neon-high and never lower xhigh. Stakes at least 2.5 stop automatic adviser calls with an emergency error. Non-finite or unavailable features use the default neon-high tier.
 
-`codex-smart --gemini --gemini-role plan "task"` prints an independent plan; use `--gemini-role review` with a plan/design or `--gemini-role copy` with user-facing text/flows. The role flag requires `--gemini` and accepts only plan, review or copy. Omitting the role preserves the generic consultation prompt.
+`model-triage --gemini --gemini-role plan "task"` prints an independent plan; use `--gemini-role review` with a plan/design or `--gemini-role copy` with user-facing text/flows. The role flag requires `--gemini` and accepts only plan, review or copy. Omitting the role preserves the generic consultation prompt.
 
 Without `--gemini-model`, the task is classified using the same selection as routing: Jev when `TYPESAFE_API_KEY` is set, otherwise the Codex classifier (gpt-6.1-terra / low) via Codex CLI (or force either with `--router`). Jev failure falls back to Codex; classifier failure or a missing Codex CLI uses neon-high with a warning. An explicit `--gemini-model gemini-4-neon-xhigh` skips classification. The tier, source and reasons print to stderr before agy; `--json` adds `tier: { model, source, reasons }` to the consultation JSON.
 
@@ -137,7 +139,7 @@ Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?ta
 
 ## Requirements
 
-- Node.js 18 or newer, and `zsh` for the `bin/codex-smart` launcher
+- Node.js 18 or newer, and `zsh` for the `bin/model-triage` launcher
 - Codex CLI on `PATH`, or `CODEX_BIN` set to its executable path. GPT-6.2 needs Codex CLI 0.167 or newer; older CLIs get `model_not_in_accessible_catalog`. Update with `npm install -g @openai/codex@latest`.
 - An authenticated Codex CLI session (`codex login`)
 - For Gemini consultation only: Antigravity CLI (`agy`) installed and signed in once in a terminal by the user; set `AGY_BIN` if needed. Gemini 4 Neon requires Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. `--gemini` does not require Codex.
@@ -147,29 +149,29 @@ On macOS the router also finds the Codex CLI bundled with the ChatGPT or Codex d
 ## Install
 
 ```zsh
-git clone https://github.com/a3401222006-bit/codex-smart-router.git
-cd codex-smart-router
+git clone https://github.com/a3401222006-bit/model-triage.git
+cd model-triage
 mkdir -p ~/.local/bin
-ln -sf "$PWD/bin/codex-smart" ~/.local/bin/codex-smart
+ln -sf "$PWD/bin/model-triage" ~/.local/bin/model-triage
 ```
 
 Make sure `~/.local/bin` is on your `PATH`.
 
-To use it as a Codex skill, copy or link the repository to `~/.agents/skills/codex-smart-router`.
+To use it as a Codex skill, copy or link the repository to `~/.agents/skills/model-triage`.
 
 ## Usage
 
 ```zsh
-codex-smart "Review this pull request and identify likely regressions"
-codex-smart --route "Rename one variable in a TypeScript file"   # show the choice only
-codex-smart --route --json "Explain this stack trace"           # includes features and reasons
-codex-smart --route --router codex "Fix the login button"     # force the Codex classifier
-codex-smart --model gpt-6.2-sol --effort high "Hard task"       # explicit, no routing call
-codex-smart --gemini --gemini-role plan "Choose an architecture under these constraints" # independent advice
-codex-smart --gemini --gemini-role review --json "Review this design: ..."             # structured consultation
-codex-smart --gemini --gemini-model gemini-4-hydrogen-high "task" # choose Gemini model
-codex-smart --models                                            # print the routing table
-codex-smart --doctor                                            # CLI discovery, no API call
+model-triage "Review this pull request and identify likely regressions"
+model-triage --route "Rename one variable in a TypeScript file"   # show the choice only
+model-triage --route --json "Explain this stack trace"           # includes features and reasons
+model-triage --route --router codex "Fix the login button"     # force the Codex classifier
+model-triage --model gpt-6.2-sol --effort high "Hard task"       # explicit, no routing call
+model-triage --gemini --gemini-role plan "Choose an architecture under these constraints" # independent advice
+model-triage --gemini --gemini-role review --json "Review this design: ..."             # structured consultation
+model-triage --gemini --gemini-model gemini-4-hydrogen-high "task" # choose Gemini model
+model-triage --models                                            # print the routing table
+model-triage --doctor                                            # CLI discovery, no API call
 ```
 
 An explicit `--model`/`--effort` pair that is off the frontier still runs, with a warning pointing to a cheaper pair.

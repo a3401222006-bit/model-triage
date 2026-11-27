@@ -1,3 +1,3 @@
 #!/usr/bin/env zsh
-# Thin launcher: resolve symlinks, then run the Node router.
-exec node "${0:A:h:h}/scripts/router.mjs" "$@"
+# Deprecated alias kept for existing links: codex-smart was renamed to model-triage.
+exec "${0:A:h}/model-triage" "$@"

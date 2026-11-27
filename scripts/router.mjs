@@ -173,7 +173,7 @@ export const MODE_HINT = {
   'plan-then-goal': 'review a /plan first (high stakes), then run it as /goal',
 };
 
-const HELP = `Usage: codex-smart [options] <task>
+const HELP = `Usage: model-triage [options] <task>
   --route                 Recommend only; do not launch the task
   --json                  Print JSON (requires --route or --gemini)
   --gemini                Ask Gemini for advice with automatic tier selection
@@ -380,7 +380,7 @@ export async function classifyWithJev(task, { key, timeout, fetchFn = fetch }) {
 }
 
 export function classifyWithCodex(task, cli, timeout, run = spawnSync) {
-  const dir = mkdtempSync(join(tmpdir(), 'codex-smart-'));
+  const dir = mkdtempSync(join(tmpdir(), 'model-triage-'));
   try {
     const output = join(dir, 'route.json');
     const schema = join(dir, 'schema.json');
@@ -509,11 +509,11 @@ export async function main(args = process.argv.slice(2)) {
     const route = await selectRoute(o, cli);
     if (o.json) console.log(JSON.stringify(route));
     else {
-      console.log(`codex-smart -> ${route.model} | ${route.effort} (${route.source}${route.reasons ? ': ' + route.reasons.join('; ') : ''})`);
+      console.log(`model-triage -> ${route.model} | ${route.effort} (${route.source}${route.reasons ? ': ' + route.reasons.join('; ') : ''})`);
       if (route.adviser === 'gemini') {
         const hint = route.adviserRoles.includes('plan')
-          ? 'write your own plan first, then run codex-smart --gemini --gemini-role plan "<task>" (do not include your plan)'
-          : `run codex-smart --gemini --gemini-role ${route.adviserRoles[0]} with the plan or copy to review`;
+          ? 'write your own plan first, then run model-triage --gemini --gemini-role plan "<task>" (do not include your plan)'
+          : `run model-triage --gemini --gemini-role ${route.adviserRoles[0]} with the plan or copy to review`;
         console.log(`adviser: gemini ${route.geminiModel} [${route.adviserRoles.join(', ')}] — ${hint}`);
       }
       if (route.mode && route.mode !== 'normal') console.log(`mode: ${route.mode} — ${MODE_HINT[route.mode]}`);
@@ -524,6 +524,6 @@ export async function main(args = process.argv.slice(2)) {
       '-c', `model_reasoning_effort="${route.effort}"`, '--', o.task], { stdio: 'inherit' });
     if (r.error) throw new Error('Could not launch Codex. Check the CLI executable and permissions.');
     return r.status ?? 1;
-  } catch (e) { console.error(`codex-smart: ${e.message}`); return 1; }
+  } catch (e) { console.error(`model-triage: ${e.message}`); return 1; }
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().then(code => { process.exitCode = code; });

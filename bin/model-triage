@@ -1,0 +1,3 @@
+#!/usr/bin/env zsh
+# Thin launcher: resolve symlinks, then run the Node router.
+exec node "${0:A:h:h}/scripts/router.mjs" "$@"
