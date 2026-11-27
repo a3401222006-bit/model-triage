@@ -139,7 +139,7 @@ Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?ta
 
 ## Requirements
 
-- Node.js 18 or newer, and `zsh` for the `bin/model-triage` launcher
+- Node.js 18 or newer, `zsh` for the macOS/Linux launcher (`bin/model-triage`); Windows uses `bin/model-triage.cmd`
 - Codex CLI on `PATH`, or `CODEX_BIN` set to its executable path. GPT-6.2 needs Codex CLI 0.167 or newer; older CLIs get `model_not_in_accessible_catalog`. Update with `npm install -g @openai/codex@latest`.
 - An authenticated Codex CLI session (`codex login`)
 - For Gemini consultation only: Antigravity CLI (`agy`) installed and signed in once in a terminal by the user; set `AGY_BIN` if needed. Gemini 4 Neon requires Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. `--gemini` does not require Codex.
@@ -148,16 +148,64 @@ On macOS the router also finds the Codex CLI bundled with the ChatGPT or Codex d
 
 ## Install
 
-```zsh
-git clone https://github.com/a3401222006-bit/model-triage.git
-cd model-triage
+### macOS / Linux (zsh or bash)
+
+```sh
+git clone https://github.com/a3401222006-bit/model-triage.git ~/model-triage
 mkdir -p ~/.local/bin
-ln -sf "$PWD/bin/model-triage" ~/.local/bin/model-triage
+ln -sf ~/model-triage/bin/model-triage ~/.local/bin/model-triage
+model-triage --models
 ```
 
-Make sure `~/.local/bin` is on your `PATH`.
+`~/.local/bin` must be on `PATH` (for example, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` or `~/.bashrc`). The launcher needs zsh (the macOS default; install with `sudo apt install zsh` on Debian/Ubuntu). Without zsh, run `node ~/model-triage/scripts/router.mjs` directly or alias it.
 
-To use it as a Codex skill, copy or link the repository to `~/.agents/skills/model-triage`.
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/a3401222006-bit/model-triage.git "$HOME\model-triage"
+$bin = "$HOME\model-triage\bin"
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($userPath -split ';') -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', "$userPath;$bin", 'User') }
+```
+
+Open a new terminal and run `model-triage --models`. `bin\model-triage.cmd` is the Windows launcher. Run the PATH step in your own terminal; tools inside sandboxed or packaged apps (such as MSIX desktop apps) may redirect user PATH writes so your terminal cannot see them.
+
+### Windows (cmd.exe)
+
+```bat
+git clone https://github.com/a3401222006-bit/model-triage.git "%USERPROFILE%\model-triage"
+"%USERPROFILE%\model-triage\bin\model-triage.cmd" --models
+```
+
+Add `%USERPROFILE%\model-triage\bin` to the user PATH via Settings → System → About → Advanced system settings → Environment Variables, or use the PowerShell snippet above.
+
+### Without installing
+
+From a clone, run `node scripts/router.mjs --models` on any OS with Node 18+.
+
+### As an agent skill
+
+- Codex: link or copy the repo to `~/.agents/skills/model-triage`. On macOS/Linux, run `mkdir -p ~/.agents/skills && ln -s ~/model-triage ~/.agents/skills/model-triage`. On Windows PowerShell, create `$HOME\.agents\skills` first, then run `New-Item -ItemType Junction -Path "$HOME\.agents\skills\model-triage" -Target "$HOME\model-triage"`.
+- Claude Code: link or copy the repo to `~/.claude/skills/model-triage` the same way. `SKILL.md` is the entry.
+
+### Update
+
+Run `git -C ~/model-triage pull` (Windows: `git -C "$HOME\model-triage" pull`).
+
+### Let an AI agent install it
+
+Paste this prompt into Claude Code, Codex or another coding agent that can run shell commands on your machine.
+
+```text
+Install model-triage on this machine:
+1. Detect the OS and shell. Check that node --version is 18 or newer and that git exists. If either requirement is missing, stop and report it; do not install Node without asking me.
+2. Clone https://github.com/a3401222006-bit/model-triage.git into ~/model-triage, or run git pull there if it already exists.
+3. Follow the matching installation steps in the Install section of the cloned README: link the launcher on macOS/Linux or add the bin directory to the user PATH on Windows. If I request it, also link the repo as a skill for Codex at ~/.agents/skills/model-triage and/or Claude Code at ~/.claude/skills/model-triage.
+4. Verify with model-triage --models and model-triage --doctor, using a new shell on Windows, and paste the output.
+5. Report whether Codex CLI is installed and its version. GPT-6.2 needs version 0.167 or newer; suggest npm install -g @openai/codex@latest if needed, but let me run it. Report whether codex login is done and whether agy is present for optional Gemini use.
+6. Never write API keys or tokens to files. I should set TYPESAFE_API_KEY as an environment variable if I want the optional Jev classifier.
+7. If you run inside a sandboxed or packaged app whose user PATH or home directory writes may be redirected, tell me to run the PATH step in my own terminal instead.
+```
 
 ## Usage
 

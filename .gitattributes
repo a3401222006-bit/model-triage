@@ -1,0 +1,4 @@
+*.cmd text eol=crlf
+bin/model-triage text eol=lf
+bin/codex-smart text eol=lf
+*.zsh text eol=lf
