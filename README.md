@@ -1,6 +1,6 @@
 # codex-smart-router
 
-Cost-aware routing for the Codex CLI. A cheap classifier describes the task (kind, difficulty, stakes), fixed triage rules pick the least costly model and reasoning effort likely to finish it, and the interactive Codex CLI starts with that choice. The classifier is [Jev](https://docs.typesafe.ai) when `TYPESAFE_API_KEY` is set (one HTTP call, no Codex usage), otherwise GPT-6 Luna / low. It also ships as a Codex skill (`SKILL.md`) that recommends a model inside a chat.
+Cost-aware routing for the Codex CLI, with Gemini via Antigravity CLI (`agy`) as an independent adviser for complex decisions: Claude leads and verifies, Gemini advises, GPT/Codex executes. A cheap classifier describes the task (kind, difficulty, stakes, clear finish condition and complex decision), fixed triage rules pick the least costly model and reasoning effort likely to finish it, and the interactive Codex CLI starts with that choice. The classifier is [Jev](https://docs.typesafe.ai) when `TYPESAFE_API_KEY` is set (one HTTP call, no Codex usage), otherwise GPT-6 Luna / low. It also ships as a Codex skill (`SKILL.md`) that recommends a model inside a chat.
 
 ## Routing table
 
@@ -61,11 +61,46 @@ A failed Jev call falls back to Luna with a warning. A failed Luna call (auth, q
 
 Scores are general benchmark results, not a guarantee for any specific task, and actual plan usage may not scale with the cost column. When new data is published, update `ROUTES` in `scripts/router.mjs` and the table in `SKILL.md` together; a test checks that they match.
 
+## Gemini as adviser
+
+Claude leads: it thinks, decides and verifies. Gemini is the adviser (军师): independent plans and second opinions. It writes no code, edits no files and is not the formal reviewer; independent review stays with GPT. GPT/Codex executes according to the existing routing table.
+
+The classifier's `decision` feature is a probability from 0 to 1 (default 0; Jev noul or Luna boolean). Triage returns `adviser: gemini` when `decision >= 0.7`, difficulty is at least 2 and stakes are below 2.5. This covers approach selection, architecture, cross-module design or planning with no single right answer. An emergency stays hands-on. Model, effort and mode routing are unchanged.
+
+1. The lead writes its own plan before reading Gemini's: reading another plan first biases you.
+2. Give Gemini only the problem, background, constraints and acceptance criteria, never the lead's plan.
+3. Compare ideas Gemini has that you lack (adopt or reject with reasons), risks it raises, conflicts and how they were resolved.
+4. Merge the findings into the final plan; GPT/Codex still executes per the routing table.
+5. Report what Gemini contributed, or say plainly that it added nothing. Gemini output is only a lead to be verified.
+
+`codex-smart --gemini "task"` prints the independent plan without routing or launching Codex. Use `codex-smart --gemini --json "task"` for JSON, or `codex-smart --gemini --gemini-model gemini-4-neon-xhigh "task"` to choose a model. `--gemini` cannot be combined with `--route`, `--model`, `--effort`, `--doctor` or `--models`; `--gemini-model` requires `--gemini`.
+
+The exact agy invocation (with `<consultation prefix>` expanded to the text below and two trailing newlines) is:
+
+```sh
+agy -p "<consultation prefix><task>" --output-format json --mode plan --model gemini-4-neon-high --print-timeout 10m
+```
+
+The consultation prefix is exactly this text followed by `\n\n` (two newline characters):
+
+```text
+This is a read-only consultation, not an implementation task. Do NOT create an implementation plan or any artifact, do not modify any files, and do not ask for approval. Answer directly and completely in your reply.
+```
+
+`--mode plan` is mandatory: omitting or misspelling it falls back to auto mode, which edits files. Never add `--disable-slash-commands`: agy 1.5.18 silently disables plan mode with that flag. Without the consultation prefix, agy writes an implementation plan and waits for approval. The prefix asks for a complete direct reply with no artifacts or approval step.
+
+The adapter parses JSON after any stdout preamble. It requires exit 0, `status: "SUCCESS"` and a nonempty `response`. It uses `response`, `status`, `conversation_id`, `usage` and `denied_actions`; wrapper JSON exposes these as `response`, `status`, `conversationId`, `usage` and `deniedActions`, plus `model`. Denied actions are also listed in text output. Authentication errors tell the user to sign in; timeouts and unsuccessful or malformed output fail without launching Codex. Input including the prefix is limited to 28,000 characters; the subprocess timeout is 12 minutes.
+
+The child environment is copied and scrubbed: every variable whose name matches `/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i` is removed unless it starts with `GEMINI_` or `GOOGLE_`. Thus `TYPESAFE_API_KEY` and OpenAI keys never reach agy; `PATH` and Google/Gemini credentials remain. agy runs in the current directory with no shell and empty stdin.
+
+Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) and have the user run `agy` once in a terminal to sign in. Gemini 4 Neon needs Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. Example slugs: `gemini-4-neon-high` (default), `gemini-4-neon-xhigh`, `gemini-4-carbon-high`, `gemini-4-hydrogen-high`, `gemini-3.8-flash-low`. `AGY_BIN` overrides executable discovery. Otherwise Windows checks `%LOCALAPPDATA%/agy/bin/agy.exe` then `PATH`; other platforms check `PATH` then `~/.local/bin/agy`.
+
 ## Requirements
 
 - Node.js 18 or newer, and `zsh` for the `bin/codex-smart` launcher
 - Codex CLI on `PATH`, or `CODEX_BIN` set to its executable path
 - An authenticated Codex CLI session (`codex login`)
+- For Gemini consultation only: Antigravity CLI (`agy`) installed and signed in once in a terminal by the user; set `AGY_BIN` if needed. Gemini 4 Neon requires Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. `--gemini` does not require Codex.
 
 On macOS the router also finds the Codex CLI bundled with the ChatGPT or Codex desktop app, under `/Applications/ChatGPT.app/Contents/Resources/codex-cli/`.
 
@@ -90,6 +125,9 @@ codex-smart --route "Rename one variable in a TypeScript file"   # show the choi
 codex-smart --route --json "Explain this stack trace"           # includes features and reasons
 codex-smart --route --router luna "Fix the login button"     # force the Codex classifier
 codex-smart --model gpt-6.1-sol --effort max "Hard task"       # explicit, no routing call
+codex-smart --gemini "Choose an architecture under these constraints" # independent advice
+codex-smart --gemini --json "Compare the approaches"             # structured consultation
+codex-smart --gemini --gemini-model gemini-4-hydrogen-high "task" # choose Gemini model
 codex-smart --models                                            # print the routing table
 codex-smart --doctor                                            # CLI discovery, no API call
 ```

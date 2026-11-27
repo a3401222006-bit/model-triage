@@ -1,6 +1,6 @@
 ---
 name: codex-smart-router
-description: Recommend the cheapest Codex model and reasoning effort likely to succeed, triaged by task kind, difficulty and stakes — GPT-6 Luna for checkable light work, GPT-6.1 Sol for real tasks, a higher floor for accounts, keys, network and emergencies — or route a new Codex CLI session.
+description: Recommend the cheapest Codex model and reasoning effort likely to succeed, triaged by task kind, difficulty and stakes — GPT-6 Luna for checkable light work, GPT-6.1 Sol for real tasks, a higher floor for accounts, keys, network and emergencies — or route a new Codex CLI session; Claude leads, Gemini advises on complex decisions, GPT executes.
 ---
 
 # Codex Smart Router
@@ -46,6 +46,36 @@ Codex has two interactive modes: `/plan` designs before acting, and `/goal` keep
 | plan-then-goal | as goal, but stakes 1.6+ | Review the plan before letting it run. |
 
 `clear_done` is a Jev noul (or a Luna boolean): does the task state a finish condition someone could verify objectively? Ask it with one task per request; batching several tasks into one state blurs the answers. Modes are recommendations; this helper does not switch modes for you.
+
+## Gemini as adviser
+
+Claude leads: it thinks, decides and verifies. Gemini is the adviser (军师): independent plans and second opinions. It writes no code, edits no files and is not the formal reviewer; independent review stays with GPT. GPT/Codex executes according to the existing routing table.
+
+The classifier's `decision` feature is a probability from 0 to 1 (default 0; Jev noul or Luna boolean). Triage returns `adviser: gemini` when `decision >= 0.7`, difficulty is at least 2 and stakes are below 2.5. This covers approach selection, architecture, cross-module design or planning with no single right answer. An emergency stays hands-on. Model, effort and mode routing are unchanged.
+
+1. The lead writes its own plan before reading Gemini's: reading another plan first biases you.
+2. Give Gemini only the problem, background, constraints and acceptance criteria, never the lead's plan.
+3. Compare ideas Gemini has that you lack (adopt or reject with reasons), risks it raises, conflicts and how they were resolved.
+4. Merge the findings into the final plan; GPT/Codex still executes per the routing table.
+5. Report what Gemini contributed, or say plainly that it added nothing. Gemini output is only a lead to be verified.
+
+Run `codex-smart --gemini "task"` for an independent plan, `codex-smart --gemini --json "task"` for structured output, or add `--gemini-model gemini-4-hydrogen-high`. This consults agy directly without routing or launching Codex. The exact command is:
+
+```sh
+agy -p "<consultation prefix><task>" --output-format json --mode plan --model gemini-4-neon-high --print-timeout 10m
+```
+
+The prefix is exactly the following text followed by two newline characters (`\n\n`):
+
+```text
+This is a read-only consultation, not an implementation task. Do NOT create an implementation plan or any artifact, do not modify any files, and do not ask for approval. Answer directly and completely in your reply.
+```
+
+`--mode plan` is mandatory; omitted or misspelled it falls back to auto mode, which edits files. Never add `--disable-slash-commands` (agy 1.5.18 silently disables plan mode). Without the prefix, agy writes an implementation plan and waits for approval.
+
+agy JSON fields used are `response`, `status`, `conversation_id`, `usage`, `denied_actions`; the wrapper returns `model`, `response`, `status`, `conversationId`, `usage`, `deniedActions`. Success requires exit 0, `SUCCESS` and a nonempty response. The child environment drops names matching `/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i` except `GEMINI_` and `GOOGLE_` prefixes, keeping Gemini credentials and PATH while withholding TypeSafe/OpenAI keys.
+
+Require Antigravity CLI installed and signed in once in a terminal by the user; use `AGY_BIN` to override discovery. Gemini 4 Neon needs Google AI Pro; free accounts get Gemini 4 Hydrogen and 3.8 Flash. Slugs include `gemini-4-neon-high` (default), `gemini-4-neon-xhigh`, `gemini-4-carbon-high`, `gemini-4-hydrogen-high`, `gemini-3.8-flash-low`. See [README](README.md#gemini-as-adviser) for installation and adapter details.
 
 Outside an emergency, start at the route triage gives and move up one row only when the result is empty, shallow or self-contradictory. Do not escalate because the input is long. Do not suggest GPT-6 Sol, GPT-5.6 models or Astra below max: a frontier row is always cheaper for the same score. Scores are general benchmark results, not a guarantee for a specific task, and actual plan usage may not scale with the cost column.
 

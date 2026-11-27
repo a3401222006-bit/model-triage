@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, homedir } from 'node:os';
 import { dirname, join, resolve, delimiter, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -65,11 +65,12 @@ export const STAKES = [
 const LUNA_KINDS = ['mechanical', 'language'];
 export const STAKES_HIGH = 1.6; // observed: routine tasks ~1.4, network/coursework/keys ~1.7–2.0
 export const STAKES_CRITICAL = 2.5;
+export const DECISION = 0.7;
 
 // Like emergency triage: difficulty picks the starting route, stakes set a floor it may not go below.
 // GPT-6 Astra is reserved for critical security work, where it leads 6.1 Sol by a wide margin
 // (novel-vulnerability ExploitBench port 39.0% vs 21.5%, ExploitGym 42.4% vs 35.1%).
-export function triage({ kind, difficulty, stakes, clearDone = 0, kindConfidence = 1, difficultyConfidence = 1 }) {
+export function triage({ kind, difficulty, stakes, clearDone = 0, decision = 0, kindConfidence = 1, difficultyConfidence = 1 }) {
   if (!Object.hasOwn(KINDS, kind) || !Number.isFinite(difficulty) || !Number.isFinite(stakes)) {
     throw new Error('Invalid triage features');
   }
@@ -94,7 +95,9 @@ export function triage({ kind, difficulty, stakes, clearDone = 0, kindConfidence
     route = floor;
     reasons.push(`stakes ${stakes.toFixed(1)} → floor ${floor.model}/${floor.effort}`);
   }
-  return { ...route, mode: chooseMode({ difficulty, stakes, clearDone }), reasons };
+  const adviser = decision >= DECISION && difficulty >= 2 && stakes < STAKES_CRITICAL ? 'gemini' : null;
+  if (adviser) reasons.push('complex decision → Gemini independent plan');
+  return { ...route, mode: chooseMode({ difficulty, stakes, clearDone }), adviser, reasons };
 }
 
 // Interactive Codex modes. /plan designs before acting; /goal keeps working toward a fixed
@@ -115,7 +118,9 @@ export const MODE_HINT = {
 
 const HELP = `Usage: codex-smart [options] <task>
   --route                 Recommend only; do not launch the task
-  --json                  Print route as JSON (requires --route)
+  --json                  Print JSON (requires --route or --gemini)
+  --gemini                Ask Gemini for an independent plan; do not launch Codex
+  --gemini-model SLUG      Gemini model (requires --gemini)
   --stdin                 Read task from stdin instead of arguments
   --model MODEL           Explicit model; skip the routing call
   --router jev|luna       Classifier (default: jev when TYPESAFE_API_KEY is set, else luna)
@@ -124,7 +129,7 @@ const HELP = `Usage: codex-smart [options] <task>
   --doctor                Show local CLI discovery and version; no API call
   --models                Show the routing table and explicit model/effort pairs
   --help                  Show this help
-CODEX_BIN overrides CLI discovery. Use -- before tasks beginning with a dash.
+CODEX_BIN overrides Codex CLI discovery; AGY_BIN overrides Antigravity CLI discovery. Use -- before tasks beginning with a dash.
 `;
 
 export function parseArgs(args) {
@@ -133,15 +138,21 @@ export function parseArgs(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--') { words.push(...args.slice(i + 1)); break; }
-    if (['--route', '--json', '--stdin', '--doctor', '--models', '--help'].includes(a)) o[a.slice(2)] = true;
-    else if (['--model', '--effort', '--timeout', '--router'].includes(a)) {
+    if (['--route', '--json', '--stdin', '--doctor', '--models', '--help', '--gemini'].includes(a)) o[a.slice(2)] = true;
+    else if (['--model', '--effort', '--timeout', '--router', '--gemini-model'].includes(a)) {
       if (!args[i + 1] || args[i + 1].startsWith('--')) throw new Error(`Missing value for ${a}`);
       o[a.slice(2)] = args[++i];
     } else if (a.startsWith('-')) throw new Error(`Unknown option: ${a}`);
     else { words.push(...args.slice(i)); break; }
   }
   if (o.router && !['jev', 'luna'].includes(o.router)) throw new Error('Router must be jev or luna');
-  if (o.json && !o.route) throw new Error('--json requires --route');
+  if (o.gemini) {
+    for (const flag of ['route', 'model', 'effort', 'doctor', 'models']) {
+      if (o[flag]) throw new Error(`--gemini is incompatible with --${flag}`);
+    }
+  }
+  if (o['gemini-model'] && !o.gemini) throw new Error('--gemini-model requires --gemini');
+  if (o.json && !o.route && !o.gemini) throw new Error('--json requires --route or --gemini');
   if (o.effort && !o.model) throw new Error('--effort requires --model');
   o.timeout = Number(o.timeout);
   if (!Number.isFinite(o.timeout) || o.timeout <= 0 || o.timeout > 600) throw new Error('Timeout must be 1–600 seconds');
@@ -188,6 +199,55 @@ export function discover(env = process.env, platform = process.platform) {
   return commandFor(found, platform);
 }
 
+export const GEMINI_DEFAULT_MODEL = 'gemini-4-neon-high';
+export const CONSULTATION_PREFIX = 'This is a read-only consultation, not an implementation task. Do NOT create an implementation plan or any artifact, do not modify any files, and do not ask for approval. Answer directly and completely in your reply.\n\n';
+
+export function geminiArgs(task, model) {
+  // --mode plan is mandatory (omitted or misspelled falls back to auto mode, which edits files);
+  // never add --disable-slash-commands (agy 1.5.18: it silently disables plan mode).
+  return ['-p', CONSULTATION_PREFIX + task, '--output-format', 'json', '--mode', 'plan', '--model', model, '--print-timeout', '10m'];
+}
+
+export function discoverAgy(env = process.env, platform = process.platform, exists = existsSync) {
+  if (env.AGY_BIN) return resolve(env.AGY_BIN);
+  const candidates = [];
+  if (platform === 'win32' && env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'));
+  for (const dir of (env.PATH || '').split(platform === 'win32' ? ';' : ':')) {
+    if (dir) candidates.push(join(dir, platform === 'win32' ? 'agy.exe' : 'agy'));
+  }
+  if (platform !== 'win32') candidates.push(join(homedir(), '.local', 'bin', 'agy'));
+  const found = candidates.find(p => exists(p));
+  if (!found) throw new Error('Antigravity CLI (agy) not found. Install it from https://antigravity.google/docs/getting-started?tab=cli, run agy once to sign in, or set AGY_BIN.');
+  return found;
+}
+
+export function askGemini(task, { agy, model = GEMINI_DEFAULT_MODEL, cwd = process.cwd(), env = process.env, run = spawnSync }) {
+  if (!/^gemini-[\w.-]+$/.test(model)) throw new Error('Unsupported Gemini model');
+  if (CONSULTATION_PREFIX.length + task.length > 28000) throw new Error('Gemini consultation exceeds 28000 characters');
+  const childEnv = { ...env };
+  for (const name of Object.keys(childEnv)) {
+    if (/(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)/i.test(name) && !/^(GEMINI_|GOOGLE_)/.test(name)) delete childEnv[name];
+  }
+  const r = run(agy, geminiArgs(task, model), { cwd, env: childEnv, input: '', encoding: 'utf8',
+    timeout: 12 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, shell: false });
+  const stdout = r.stdout || '';
+  let j;
+  try { j = JSON.parse(stdout.slice(stdout.indexOf('{'))); } catch { /* Report invalid output as failure below. */ }
+  if (!r.error && r.status === 0 && j?.status === 'SUCCESS' && typeof j.response === 'string' && j.response.trim()) {
+    return { model, response: j.response, status: j.status, conversationId: j.conversation_id ?? null,
+      usage: j.usage ?? {}, deniedActions: Array.isArray(j.denied_actions) ? j.denied_actions : [] };
+  }
+  // CLI error fields can echo input; never expose the consultation text in diagnostics.
+  const redact = value => task ? String(value).replaceAll(task, '[task withheld]') : String(value);
+  let message = `Gemini consultation failed (exit ${r.status ?? 'unavailable'}`;
+  if (j?.status != null) message += `, status ${redact(j.status)}`;
+  if (j?.error != null) message += `, error ${redact(typeof j.error === 'string' ? j.error : JSON.stringify(j.error))}`;
+  message += ')';
+  if (r.error?.code === 'ETIMEDOUT') message += '; timed out';
+  if (/authentication required|not signed in/i.test(stdout + (r.stderr || ''))) message += '; run agy once in a terminal to sign in';
+  throw new Error(message);
+}
+
 const KIND_TEXT = Object.entries(KINDS).map(([k, v]) => `- ${k}: ${v}`).join('\n');
 const levels = arr => arr.map((v, i) => `- ${i}: ${v}`).join('\n');
 
@@ -203,6 +263,7 @@ ${levels(DIFFICULTY)}
 stakes — how serious and urgent it is if the task is done wrongly:
 ${levels(STAKES)}
 clear_done — true only if the task states a checkable finish condition (named tests pass, a specific file or output exists).
+decision — true for a complex decision: choosing between approaches, architecture, cross-module design or planning with no single correct answer; false for a single correct answer or pure execution.
 Do not raise difficulty solely because the input is long.
 Task as a JSON string:\n${JSON.stringify(task)}`;
 }
@@ -218,6 +279,10 @@ export function jevQuestions() {
       instructions: 'Does `task` state a clear, checkable finish condition, such as named tests passing or a specific output being produced?',
       criteria: { true: 'Someone could verify completion objectively, e.g. a test command, a file that must exist, an exact output',
         false: 'Done-ness is a judgment call, vague, or not stated' } },
+    decision: { type: 'noul',
+      instructions: 'Is `task` a complex decision — choosing between approaches, architecture, cross-module design or planning — with no single correct answer?',
+      criteria: { true: 'Comparing options or designing an approach where reasonable experts could disagree',
+        false: 'A single correct answer or a pure execution task such as fix/rename/translate/run' } },
   };
 }
 
@@ -236,7 +301,7 @@ export async function classifyWithJev(task, { key, timeout, fetchFn = fetch }) {
   const { answers: a } = await res.json();
   return { kind: a.kind.choice, kindConfidence: a.kind.confidence,
     difficulty: a.difficulty.score, difficultyConfidence: a.difficulty.confidence, stakes: a.stakes.score,
-    clearDone: a.clear_done?.noul ?? 0 };
+    clearDone: a.clear_done?.noul ?? 0, decision: a.decision?.noul ?? 0 };
 }
 
 export function classifyWithLuna(task, cli, timeout, run = spawnSync) {
@@ -244,11 +309,12 @@ export function classifyWithLuna(task, cli, timeout, run = spawnSync) {
   try {
     const output = join(dir, 'route.json');
     const schema = join(dir, 'schema.json');
-    writeFileSync(schema, JSON.stringify({ type: 'object', additionalProperties: false, required: ['kind', 'difficulty', 'stakes', 'clear_done'], properties: {
+    writeFileSync(schema, JSON.stringify({ type: 'object', additionalProperties: false, required: ['kind', 'difficulty', 'stakes', 'clear_done', 'decision'], properties: {
       kind: { type: 'string', enum: Object.keys(KINDS) },
       difficulty: { type: 'integer', minimum: 0, maximum: DIFFICULTY.length - 1 },
       stakes: { type: 'integer', minimum: 0, maximum: STAKES.length - 1 },
       clear_done: { type: 'boolean' },
+      decision: { type: 'boolean' },
     } }));
     const r = run(cli[0], [...cli.slice(1), 'exec', '--ephemeral', '--skip-git-repo-check',
       '-s', 'read-only', '-C', dir, '-m', LUNA_ROUTER.model, '-c', `model_reasoning_effort="${LUNA_ROUTER.effort}"`,
@@ -261,7 +327,7 @@ export function classifyWithLuna(task, cli, timeout, run = spawnSync) {
       if (r.error?.code === 'ETIMEDOUT') throw new Error('Routing timed out; no task was started.');
       throw new Error(`Routing failed (exit ${r.status ?? 'unavailable'}); no task was started. Check Codex login, model access, usage limits, network and CLI version. Raw CLI logs are withheld to avoid exposing task text or credentials.`);
     }
-    try { const f = JSON.parse(readFileSync(output, 'utf8')); return { ...f, clearDone: f.clear_done ? 1 : 0 }; } catch { return null; }
+    try { const f = JSON.parse(readFileSync(output, 'utf8')); return { ...f, clearDone: f.clear_done ? 1 : 0, decision: f.decision ? 1 : 0 }; } catch { return null; }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -287,7 +353,7 @@ export async function selectRoute(o, cli, { env = process.env, fetchFn = fetch, 
     const { reasons, ...route } = triage(features || {});
     return { ...route, source, features, reasons, ...(warning && { warning }) };
   } catch {
-    return { ...FALLBACK, mode: 'normal', source: 'fallback', warning: 'Invalid classifier response; using the default route.' };
+    return { ...FALLBACK, mode: 'normal', adviser: null, source: 'fallback', warning: 'Invalid classifier response; using the default route.' };
   }
 }
 
@@ -297,6 +363,7 @@ export function formatTable() {
     'difficulty (0-4) picks the start: mechanical/language work below 2.5 -> Luna, everything else -> 6.1 Sol;',
     `stakes (0-3) set a floor: >= ${STAKES_HIGH} -> 6.1 Sol high; >= ${STAKES_CRITICAL} -> 6.1 Sol max, or Astra max for security.`,
     `classifier: Jev when TYPESAFE_API_KEY is set, else ${LUNA_ROUTER.model}/${LUNA_ROUTER.effort}; fallback: ${FALLBACK.model}/${FALLBACK.effort}`,
+    'adviser: decision >= 0.7 and difficulty >= 2 (not an emergency) -> also ask Gemini (gemini-4-neon-high via agy, read-only plan mode) for an independent plan; GPT routing unchanged',
     `explicit --model/--effort pairs: ${JSON.stringify(MODELS)}`].join('\n');
 }
 
@@ -307,6 +374,17 @@ export async function main(args = process.argv.slice(2)) {
     if (o.models) { console.log(formatTable()); return 0; }
     if (o.stdin) o.task = readFileSync(0, 'utf8').trim();
     if (!o.doctor && !o.task.trim()) throw new Error('A nonempty task is required');
+    if (o.gemini) {
+      const result = askGemini(o.task, { agy: discoverAgy(), model: o['gemini-model'] || GEMINI_DEFAULT_MODEL, cwd: process.cwd() });
+      if (o.json) console.log(JSON.stringify(result));
+      else {
+        console.log(`[gemini: ${result.model} | read-only plan mode | session: ${result.conversationId}]`);
+        console.log('');
+        console.log(result.response);
+        if (result.deniedActions.length) console.log(`denied actions: ${result.deniedActions.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(', ')}`);
+      }
+      return 0;
+    }
     // Explicit recommendations work offline, even without an installed CLI.
     const cli = o.route && (o.model || (o.router !== 'luna' && process.env.TYPESAFE_API_KEY)) ? safeDiscover() : discover();
     if (o.doctor) {
@@ -322,6 +400,7 @@ export async function main(args = process.argv.slice(2)) {
     if (o.json) console.log(JSON.stringify(route));
     else {
       console.log(`codex-smart -> ${route.model} | ${route.effort} (${route.source}${route.reasons ? ': ' + route.reasons.join('; ') : ''})`);
+      if (route.adviser === 'gemini') console.log('adviser: gemini — write your own plan first, then run codex-smart --gemini "<task>" for an independent plan (do not include your plan)');
       if (route.mode && route.mode !== 'normal') console.log(`mode: ${route.mode} — ${MODE_HINT[route.mode]}`);
     }
     if (route.warning) console.error(route.warning);
